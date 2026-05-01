@@ -155,6 +155,18 @@ public:
         int64_t num_samples,
         int64_t keep_end_sample);
 
+    /// Mono PCM at `m_constants.sample_rate` for Whale live controls: window ending at `keep_end_sample`
+    /// (exclusive), length `latent_length * downsampling_ratio` samples (linear resample from streamgen ring).
+    void snapshot_streamgen_mono_whale_window(int64_t keep_end_sample, std::vector<float>& mono_model_rate);
+
+    /// Optional timeline (mono @ model rate, indexed by absolute playback sample) for Whale **control** parity
+    /// when streamgen ring is silent or unrelated. Cleared on `clear_whale_parity_control_mono_timeline()`.
+    void set_whale_parity_control_mono_timeline(std::vector<float> mono_model_sr_timeline);
+    void clear_whale_parity_control_mono_timeline();
+
+    /// Whale modality: wall-clock scheduler, no musical quantize, delay ≈ one block (`96256` samples @ model rate).
+    void apply_whale_live_scheduler_defaults();
+
     /// Write generated audio into the output ring buffer with overlap-add crossfade.
     /// Called from the worker thread.
     ///
@@ -255,6 +267,11 @@ private:
     GenerationScheduler m_scheduler;
     int m_current_sample_rate = 44100;
 
+    /// Serialises ring buffer reallocation (rebuild_ring_buffers) against concurrent
+    /// worker-thread reads (snapshot_*) and UI-thread reads (fill_recent_*). Recursive
+    /// because composite snapshot functions call inner snapshot helpers that also lock.
+    mutable std::recursive_mutex m_ring_rebuild_mutex;
+
     // Ring buffers: interleaved [L, R, L, R, ...] for simplicity
     // Indexed by absolute_sample_pos % ring_buffer_size
     int m_ring_buffer_size = 0; // in frames (one frame = NUM_CHANNELS samples)
@@ -295,6 +312,9 @@ private:
     /// Short band-limited impulses for RT mixing (audio thread read-only after rebuild in aboutToStart).
     std::vector<float> m_click_impulse_beat;
     std::vector<float> m_click_impulse_downbeat;
+
+    /// Mono @ `m_constants.sample_rate`, indexed by playback `absolute_sample_pos` (CLI parity).
+    std::vector<float> m_whale_parity_control_mono_timeline;
 
     juce::AudioFormatManager m_format_manager;
 };

@@ -28,6 +28,9 @@ public:
     ///     onnx_path: Path to zenon_dit.onnx.
     ///     use_cuda: If true, use CUDA execution provider.
     ///     use_coreml: If true (macOS), use CoreML execution provider.
+    ///
+    /// Environment:
+    ///     SAO_DIT_FORCE_CPU=1 — use CPU execution provider for this session only (isolates CUDA EP issues).
     explicit DiTInpaintModel(const std::string& onnx_path, bool use_cuda = false, bool use_coreml = false);
 
     /// Run a single denoiser step with input_add conditioning.
@@ -46,6 +49,10 @@ public:
     ///
     /// Returns:
     ///     Predicted velocity, flat row-major (B, C, T).
+    ///
+    /// Args:
+    ///     enc_enc_mask: If non-null, flat (B, 1, T); must match whale DiT ONNX inputs.
+    ///         Pass nullptr for Zenon models that omit this tensor.
     std::vector<float> forward(
         const std::vector<float>& x,
         const std::vector<float>& t,
@@ -56,12 +63,15 @@ public:
         int seq_len,
         int latent_channels,
         int latent_length,
-        int cond_dim
+        int cond_dim,
+        const std::vector<float>* enc_enc_mask = nullptr
     );
 
 private:
     OnnxModel m_model;
-    std::vector<std::string> m_input_names;
+    /// True when ONNX input ``x`` uses float16 (all float I/O match export).
+    bool m_io_fp16 = false;
+    bool m_out_fp16 = false;
 };
 
 } // namespace sao

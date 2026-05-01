@@ -746,7 +746,8 @@ bool LayerCakeEngine::load_layer_from_file(int layer_index, const juce::File& au
     }
 
     const size_t max_samples = buffer.size();
-    const size_t reader_samples = static_cast<size_t>(juce::jmax<juce::int64>(0, reader->lengthInSamples));
+    const juce::int64 len_in = reader->lengthInSamples;
+    const size_t reader_samples = static_cast<size_t>(std::max<juce::int64>(0, len_in));
     const size_t samples_to_copy = juce::jmin(max_samples, reader_samples);
     if (samples_to_copy == 0)
     {

@@ -7,9 +7,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 
 option(SAO_ENABLE_MLX "Link Apple MLX for Metal Zenon VAE (Apple Silicon macOS only)" OFF)
-option(SAO_FETCH_ONNXRUNTIME_GPU
-    "On Linux, FetchContent downloads onnxruntime-linux-x64-gpu (CUDA) instead of CPU-only. Ignored on other platforms."
-    OFF)
+if(UNIX AND NOT APPLE)
+    option(SAO_FETCH_ONNXRUNTIME_GPU
+        "On Linux, FetchContent downloads onnxruntime-linux-x64-gpu (CUDA) instead of CPU-only. Required for whale_cli/zenon_cli --cuda."
+        ON)
+else()
+    option(SAO_FETCH_ONNXRUNTIME_GPU
+        "On Linux, FetchContent downloads onnxruntime-linux-x64-gpu (CUDA) instead of CPU-only. Ignored on other platforms."
+        OFF)
+endif()
 
 # --- Dependencies ---
 
@@ -34,7 +40,7 @@ find_library(ONNXRUNTIME_LIBRARY
 if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_LIBRARY)
     message(STATUS "ONNX Runtime not found locally, attempting FetchContent...")
 
-    set(ONNXRUNTIME_VERSION "1.20.1")
+    set(ONNXRUNTIME_VERSION "1.23.2")
     if(APPLE)
         if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
             set(ONNXRUNTIME_PLATFORM "osx-arm64")
@@ -69,6 +75,12 @@ endif()
 message(STATUS "ONNX Runtime include: ${ONNXRUNTIME_INCLUDE_DIR}")
 message(STATUS "ONNX Runtime library: ${ONNXRUNTIME_LIBRARY}")
 
+if(UNIX AND NOT APPLE)
+    get_filename_component(SAO_ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_LIBRARY}" DIRECTORY)
+    set(SAO_ONNXRUNTIME_LIB_DIR "${SAO_ONNXRUNTIME_LIB_DIR}" CACHE INTERNAL
+        "Directory containing libonnxruntime.so (prepend to RUNPATH so bundled libcudnn* load)")
+endif()
+
 # cnpy for loading .npy files
 FetchContent_Declare(
     cnpy
@@ -77,6 +89,28 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(cnpy)
 set(SAO_CNPY_SOURCE_DIR "${cnpy_SOURCE_DIR}" CACHE INTERNAL "cnpy path for sibling apps linking sao_inference")
+
+# Kiss FFT (real forward FFT for Whale live RMS / CQT STFT)
+FetchContent_Declare(
+    kissfft
+    URL https://github.com/mborgerding/kissfft/archive/refs/tags/v131.tar.gz
+    URL_HASH SHA256=a4f28cac6da18a5af7726a442416de87a6a3108fa12a59e101fa2f23defe4cf7
+)
+FetchContent_MakeAvailable(kissfft)
+set(SAO_KISSFFT_SOURCE_DIR "${kissfft_SOURCE_DIR}" CACHE INTERNAL "kissfft path")
+add_library(sao_kissfft STATIC
+    "${kissfft_SOURCE_DIR}/kiss_fft.c"
+    "${kissfft_SOURCE_DIR}/tools/kiss_fftr.c"
+)
+set_source_files_properties(
+    "${kissfft_SOURCE_DIR}/kiss_fft.c"
+    "${kissfft_SOURCE_DIR}/tools/kiss_fftr.c"
+    PROPERTIES LANGUAGE C
+)
+target_include_directories(sao_kissfft PUBLIC
+    "${kissfft_SOURCE_DIR}"
+    "${kissfft_SOURCE_DIR}/tools"
+)
 
 # SentencePiece for T5 tokenization
 set(SPM_ENABLE_SHARED OFF CACHE BOOL "" FORCE)
@@ -98,6 +132,25 @@ FetchContent_Declare(
     URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
 )
 FetchContent_MakeAvailable(json)
+
+# libsoxr (same family as Python ``soxr`` / librosa ``soxr_hq`` downsampling in VQT)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(WITH_OPENMP OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    soxr
+    URL https://downloads.sourceforge.net/project/soxr/soxr-0.1.3-Source.tar.xz
+    URL_HASH SHA256=b111c15fdc8c029989330ff559184198c161100a59312f5dc19ddeb9b5a15889
+)
+FetchContent_GetProperties(soxr)
+if(NOT soxr_POPULATED)
+    FetchContent_Populate(soxr)
+    file(READ "${soxr_SOURCE_DIR}/CMakeLists.txt" _soxr_cm)
+    string(REPLACE "\${CMAKE_SOURCE_DIR}/cmake/Modules" "\${CMAKE_CURRENT_SOURCE_DIR}/cmake/Modules" _soxr_cm "${_soxr_cm}")
+    file(WRITE "${soxr_SOURCE_DIR}/CMakeLists.txt" "${_soxr_cm}")
+    add_subdirectory("${soxr_SOURCE_DIR}" "${soxr_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
 
 if(SAO_ENABLE_MLX)
     if(NOT APPLE OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
@@ -134,6 +187,11 @@ set(SAO_INFERENCE_SOURCES
     src/InpaintSampler.cpp
     src/Pipeline.cpp
     src/ZenonPipeline.cpp
+    src/WhalePipeline.cpp
+    src/WhaleLiveControls.cpp
+    src/internal/WhaleStftKiss.cpp
+    src/WhaleRmsCqt.cpp
+    src/WhaleLibrosaCqtNative.cpp
     src/ZenonPipelineConfig.cpp
     src/Tokenizer.cpp
 )
@@ -149,8 +207,10 @@ target_include_directories(sao_inference
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${ONNXRUNTIME_INCLUDE_DIR}
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${cnpy_SOURCE_DIR}
         ${sentencepiece_SOURCE_DIR}/src
+        ${soxr_SOURCE_DIR}/src
 )
 
 target_link_libraries(sao_inference
@@ -160,7 +220,12 @@ target_link_libraries(sao_inference
         sentencepiece-static
         nlohmann_json
         ZLIB::ZLIB
+        soxr
+        sao_kissfft
 )
+if(UNIX AND NOT APPLE)
+    target_link_libraries(sao_inference PRIVATE m)
+endif()
 
 if(SAO_ENABLE_MLX)
     target_compile_definitions(sao_inference PUBLIC SAO_ENABLE_MLX=1)
@@ -250,4 +315,35 @@ if(SAO_BUILD_TESTS)
     add_zenon_parity_test(test_zenon_conditioning_parity tests/test_zenon_conditioning_parity.cpp)
     add_zenon_parity_test(test_zenon_sampler_parity tests/test_zenon_sampler_parity.cpp)
     add_zenon_parity_test(test_zenon_full_pipeline_parity tests/test_zenon_full_pipeline_parity.cpp)
+
+    function(add_whale_parity_test TEST_NAME TEST_SOURCE)
+        add_executable(${TEST_NAME} ${TEST_SOURCE})
+        target_link_libraries(${TEST_NAME} PRIVATE sao_inference cnpy-static)
+        target_include_directories(${TEST_NAME} PRIVATE ${cnpy_SOURCE_DIR})
+        target_compile_definitions(${TEST_NAME} PRIVATE
+            WHALE_PARITY_DATA_DIR="${SAO_REPO_ROOT}/tests/parity_data_whale"
+            WHALE_ONNX_DIR="${SAO_REPO_ROOT}/models/whale/onnx"
+            WHALE_MANIFEST_PATH="${SAO_REPO_ROOT}/models/whale/whale_pipeline_manifest.json"
+        )
+        add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
+    endfunction()
+
+    add_whale_parity_test(test_whale_dit_parity tests/test_whale_dit_parity.cpp)
+    add_whale_parity_test(test_whale_dsp_parity tests/test_whale_dsp_parity.cpp)
+
+    add_executable(test_whale_live_controls_parity
+        tests/test_whale_live_controls_parity.cpp
+        tests/whale_live_controls_radix_reference.cpp)
+    target_link_libraries(test_whale_live_controls_parity PRIVATE sao_inference cnpy-static)
+    target_include_directories(test_whale_live_controls_parity PRIVATE ${cnpy_SOURCE_DIR})
+    target_compile_definitions(test_whale_live_controls_parity PRIVATE
+        WHALE_PARITY_DATA_DIR="${SAO_REPO_ROOT}/tests/parity_data_whale"
+        WHALE_ONNX_DIR="${SAO_REPO_ROOT}/models/whale/onnx"
+        WHALE_MANIFEST_PATH="${SAO_REPO_ROOT}/models/whale/whale_pipeline_manifest.json"
+    )
+    add_test(NAME test_whale_live_controls_parity COMMAND test_whale_live_controls_parity)
+
+    add_executable(test_float16_onnx_helpers tests/test_float16_onnx_helpers.cpp)
+    target_link_libraries(test_float16_onnx_helpers PRIVATE sao_inference)
+    add_test(NAME test_float16_onnx_helpers COMMAND test_float16_onnx_helpers)
 endif()

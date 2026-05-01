@@ -258,7 +258,16 @@ static void print_usage(const char* prog)
               << "  --crossfade-ms N         Crossfade in milliseconds (default: 100)\n"
               << "  --cuda                   Use CUDA execution provider\n"
               << "  --coreml                 Use CoreML execution provider (macOS)\n"
-              << "  --mlx-vae                Zenon VAE via MLX Metal (requires SAO_ENABLE_MLX build)\n";
+              << "  --mlx-vae                Zenon VAE via MLX Metal (requires SAO_ENABLE_MLX build)\n"
+              << "  --whale-audio FILE       Whale: legacy path for precomputed controls (ignored in live-only mode)\n"
+              << "  --parity-novel-wav FILE  Whale: append each job's novel stereo slice; written at end (listening parity)\n"
+              << "\nEnvironment (Whale live / parity):\n"
+              << "  STREAMGEN_WHALE_CONTROL_REF_WAV=path  Mono/stereo WAV resampled to model rate for RMS/CQT window\n"
+              << "  STREAMGEN_WHALE_PARITY_SILENT_REF=1     Force ref_audio passed to WhalePipeline to zeros (use with control ref)\n"
+              << "  SAO_WHALE_FP16_MODELS=1  Use manifest *_fp16 ONNX paths when loading WhalePipeline\n"
+              << "\nEnvironment (ORT tuning, all OnnxModel sessions):\n"
+              << "  SAO_ORT_INTRA_OP_THREADS=N   SAO_ORT_INTER_OP_THREADS=N\n"
+              << "  SAO_ORT_CUDA_MAX_WORKSPACE=1   SAO_ORT_DISABLE_MEM_PATTERN=1\n";
 }
 
 int main(int argc, char* argv[])
@@ -268,6 +277,8 @@ int main(int argc, char* argv[])
     std::string manifest_path;
     std::string input_file;
     std::string warmup_audio_file;
+    std::string whale_ref_audio_path;
+    std::string parity_novel_wav_file;
     std::string output_file = "output_streamgen.wav";
     std::string timing_json_file;
     std::string prompt = "percussion";
@@ -307,6 +318,8 @@ int main(int argc, char* argv[])
         else if (arg == "--cuda") use_cuda = true;
         else if (arg == "--coreml") use_coreml = true;
         else if (arg == "--mlx-vae") use_mlx_vae = true;
+        else if (arg == "--whale-audio" && i + 1 < argc) whale_ref_audio_path = argv[++i];
+        else if (arg == "--parity-novel-wav" && i + 1 < argc) parity_novel_wav_file = argv[++i];
         else if (arg == "--help" || arg == "-h") { print_usage(argv[0]); return 0; }
         else { std::cerr << "Unknown argument: " << arg << std::endl; print_usage(argv[0]); return 1; }
     }
@@ -343,8 +356,14 @@ int main(int argc, char* argv[])
     streamgen::StreamGenProcessor processor;
     streamgen::InferenceWorker worker(processor);
 
-    worker.load_pipeline(manifest_path, use_cuda, use_coreml, use_mlx_vae);
+    if (!worker.load_pipeline(manifest_path, use_cuda, use_coreml, use_mlx_vae, whale_ref_audio_path))
+    {
+        std::cerr << "ERROR: failed to load pipeline from manifest: " << manifest_path << std::endl;
+        return 1;
+    }
     worker.set_prompt(prompt);
+    if (!parity_novel_wav_file.empty())
+        worker.set_parity_novel_wav_output(juce::File(parity_novel_wav_file));
 
     auto& scheduler = processor.scheduler();
     scheduler.keep_ratio.store(keep_ratio, std::memory_order_relaxed);
@@ -356,6 +375,9 @@ int main(int argc, char* argv[])
     scheduler.cfg_scale.store(cfg_scale, std::memory_order_relaxed);
     scheduler.schedule_delay_seconds.store(schedule_delay_seconds, std::memory_order_relaxed);
     scheduler.generation_enabled.store(true, std::memory_order_relaxed);
+    scheduler.whale_inference_seed.store(seed, std::memory_order_relaxed);
+
+    worker.whale_ort_warmup_if_enabled();
 
     std::cout << "Hop:      " << scheduler.hop_seconds.load(std::memory_order_relaxed) << "s"
               << (hop_explicit ? " (--hop)" : " (window*(1-keep))") << std::endl;
@@ -431,6 +453,8 @@ int main(int argc, char* argv[])
 
     std::cout << "Writing " << num_output_samples << " samples to " << output_file << std::endl;
     write_wav(output_file, output_waveform, model_sample_rate, NUM_CHANNELS, num_output_samples);
+
+    worker.flush_parity_novel_wav(model_sample_rate);
 
     // --- Timing JSON ---
     if (!timing_json_file.empty())

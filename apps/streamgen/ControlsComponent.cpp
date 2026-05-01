@@ -121,6 +121,7 @@ ControlsComponent::ControlsComponent()
             on_prompt_changed(m_prompt_editor.getText());
     };
     addAndMakeVisible(m_prompt_editor);
+    m_prompt_editor.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 28.0f, juce::Font::plain)));
 
     m_musical_time_toggle.onClick = [this]()
     {
@@ -135,7 +136,7 @@ ControlsComponent::ControlsComponent()
 
     m_bpm_slider.setRange(20.0, 400.0, 0.5);
     m_bpm_slider.setValue(static_cast<double>(kStreamGenDefaultBpm));
-    m_bpm_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 20);
+    m_bpm_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 40);
     m_bpm_slider.onValueChange = [this]()
     {
         if (on_bpm_changed)
@@ -184,7 +185,7 @@ ControlsComponent::ControlsComponent()
 
     m_hop_slider.setRange(0.5, 15.0, 0.1);
     m_hop_slider.setValue(6.0);
-    m_hop_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 50, 20);
+    m_hop_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 100, 40);
     m_hop_slider.onValueChange = [this]()
     {
         if (on_hop_changed)
@@ -210,7 +211,7 @@ ControlsComponent::ControlsComponent()
 
     m_schedule_delay_slider.setRange(0.0, 30.0, 0.25);
     m_schedule_delay_slider.setValue(0.0);
-    m_schedule_delay_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 20);
+    m_schedule_delay_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 40);
     m_schedule_delay_slider.onValueChange = [this]()
     {
         if (on_schedule_delay_changed)
@@ -243,7 +244,7 @@ ControlsComponent::ControlsComponent()
 
     m_click_volume_slider.setRange(0.0, 1.0, 0.01);
     m_click_volume_slider.setValue(0.35);
-    m_click_volume_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 44, 20);
+    m_click_volume_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 88, 40);
     m_click_volume_slider.onValueChange = [this]()
     {
         if (on_click_track_volume_changed)
@@ -256,7 +257,7 @@ ControlsComponent::ControlsComponent()
 
     m_keep_ratio_slider.setRange(0.0, 0.9, 0.05);
     m_keep_ratio_slider.setValue(0.5);
-    m_keep_ratio_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 50, 20);
+    m_keep_ratio_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 100, 40);
     m_keep_ratio_slider.onValueChange = [this]()
     {
         if (on_keep_ratio_changed)
@@ -272,7 +273,7 @@ ControlsComponent::ControlsComponent()
     m_steps_slider.setNumDecimalPlacesToDisplay(0);
     m_steps_slider.setSliderSnapsToMousePosition(true);
     m_steps_slider.setVelocityBasedMode(false);
-    m_steps_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 20);
+    m_steps_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 40);
     m_steps_slider.onValueChange = [this]()
     {
         if (on_steps_changed)
@@ -285,13 +286,41 @@ ControlsComponent::ControlsComponent()
 
     m_cfg_slider.setRange(0.0, 15.0, 0.5);
     m_cfg_slider.setValue(7.0);
-    m_cfg_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 40, 20);
+    m_cfg_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 80, 40);
     m_cfg_slider.onValueChange = [this]()
     {
         if (on_cfg_changed)
             on_cfg_changed(static_cast<float>(m_cfg_slider.getValue()));
     };
     addAndMakeVisible(m_cfg_slider);
+
+    m_crossfade_label.setText("Crossfade:", juce::dontSendNotification);
+    addAndMakeVisible(m_crossfade_label);
+
+    m_crossfade_slider.setRange(0.0, 500.0, 1.0);
+    m_crossfade_slider.setValue(100.0);
+    m_crossfade_slider.setNumDecimalPlacesToDisplay(0);
+    m_crossfade_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 80, 40);
+    m_crossfade_slider.setTextValueSuffix(" ms");
+    m_crossfade_slider.onValueChange = [this]()
+    {
+        if (on_crossfade_ms_changed)
+            on_crossfade_ms_changed(static_cast<int>(m_crossfade_slider.getValue()));
+    };
+    addAndMakeVisible(m_crossfade_slider);
+
+    m_pipeline_modality_label.setText("Pipeline", juce::dontSendNotification);
+    addAndMakeVisible(m_pipeline_modality_label);
+    m_pipeline_modality_combo.addItem("Zenon (inpaint)", 1);
+    m_pipeline_modality_combo.addItem("Whale (block-AR)", 2);
+    m_pipeline_modality_combo.addItem("FSD50K (block-AR)", 3);
+    m_pipeline_modality_combo.setSelectedId(1, juce::dontSendNotification);
+    m_pipeline_modality_combo.onChange = [this]()
+    {
+        if (on_pipeline_modality_changed)
+            on_pipeline_modality_changed(m_pipeline_modality_combo.getSelectedId());
+    };
+    addAndMakeVisible(m_pipeline_modality_combo);
 
     LayerCakeLookAndFeel::setControlButtonType(m_warmup_audio_button, LayerCakeLookAndFeel::ControlButtonType::Preset);
     m_warmup_audio_button.onClick = [this]()
@@ -340,12 +369,28 @@ ControlsComponent::ControlsComponent()
     };
     addAndMakeVisible(m_reset_button);
 
+    LayerCakeLookAndFeel::setControlButtonType(
+        m_export_streamgen_ring_button, LayerCakeLookAndFeel::ControlButtonType::Trigger);
+    m_export_streamgen_ring_button.onClick = [this]()
+    {
+        if (on_export_streamgen_ring_clicked)
+            on_export_streamgen_ring_clicked();
+    };
+    addAndMakeVisible(m_export_streamgen_ring_button);
+
     m_generation_toggle.onClick = [this]()
     {
         if (on_generation_enabled_changed)
             on_generation_enabled_changed(m_generation_toggle.getToggleState());
     };
     addAndMakeVisible(m_generation_toggle);
+
+    m_inspect_controls_toggle.onClick = [this]()
+    {
+        if (on_inspect_controls_changed)
+            on_inspect_controls_changed(m_inspect_controls_toggle.getToggleState());
+    };
+    addAndMakeVisible(m_inspect_controls_toggle);
 
     refresh_musical_hop_delay_visibility();
 }
@@ -376,6 +421,75 @@ void ControlsComponent::refresh_click_track_control_enabled_state()
     m_click_track_toggle.setEnabled(musical);
     m_click_vol_label.setEnabled(musical);
     m_click_volume_slider.setEnabled(musical);
+}
+
+void ControlsComponent::set_pipeline_modality_combo_id(int id, juce::NotificationType notification)
+{
+    m_pipeline_modality_combo.setSelectedId(id, notification);
+}
+
+void ControlsComponent::set_whale_keep_ratio_locked(bool locked, float display_keep)
+{
+    if (locked)
+    {
+        m_keep_ratio_label.setText("Keep (fixed T=255):", juce::dontSendNotification);
+        m_keep_ratio_slider.setEnabled(false);
+        m_keep_ratio_slider.setValue(static_cast<double>(display_keep), juce::dontSendNotification);
+    }
+    else
+    {
+        m_keep_ratio_label.setText("Keep:", juce::dontSendNotification);
+        m_keep_ratio_slider.setEnabled(true);
+        m_keep_ratio_slider.setValue(static_cast<double>(display_keep), juce::dontSendNotification);
+    }
+    repaint();
+}
+
+void ControlsComponent::set_whale_cfg_steps_defaults(bool whale_mode)
+{
+    if (whale_mode)
+    {
+        m_cfg_label.setText("CFG (locked):", juce::dontSendNotification);
+        m_cfg_slider.setValue(1.0, juce::dontSendNotification);
+        m_cfg_slider.setEnabled(false);
+        m_steps_slider.setValue(20.0, juce::dontSendNotification);
+
+        // Whale block size is fixed at 2048 * 47 = 96256 samples; lock the hop slider so
+        // it cannot be accidentally dragged to a mismatched value.
+        m_hop_label.setText("Hop (locked):", juce::dontSendNotification);
+        m_hop_slider.setEnabled(false);
+    }
+    else
+    {
+        m_cfg_label.setText("CFG:", juce::dontSendNotification);
+        m_cfg_slider.setEnabled(true);
+        m_cfg_slider.setValue(7.0, juce::dontSendNotification);
+        m_steps_slider.setValue(8.0, juce::dontSendNotification);
+
+        m_hop_label.setText("Hop (s):", juce::dontSendNotification);
+        m_hop_slider.setEnabled(true);
+    }
+    repaint();
+}
+
+void ControlsComponent::set_whale_prompt_locked(bool locked, bool reset_prompt_to_percussion_when_unlock)
+{
+    if (locked)
+    {
+        m_prompt_label.setText("Prompt (locked):", juce::dontSendNotification);
+        m_prompt_editor.setText("whale", false);
+        m_prompt_editor.setReadOnly(true);
+        m_prompt_editor.setEnabled(false);
+    }
+    else
+    {
+        m_prompt_label.setText("Prompt", juce::dontSendNotification);
+        m_prompt_editor.setReadOnly(false);
+        m_prompt_editor.setEnabled(true);
+        if (reset_prompt_to_percussion_when_unlock)
+            m_prompt_editor.setText("percussion", false);
+    }
+    repaint();
 }
 
 void ControlsComponent::sync_click_track_from_processor(const StreamGenProcessor& processor)
@@ -485,25 +599,25 @@ void ControlsComponent::set_warmup_audio_route_enabled(bool enabled)
 
 void ControlsComponent::layout_prompt_block(juce::Rectangle<int> inner)
 {
-    const int label_h = 18;
+    const int label_h = 36;
     auto label_row = inner.removeFromTop(label_h);
     m_prompt_label.setBounds(label_row);
-    inner.removeFromTop(4);
+    inner.removeFromTop(8);
     m_prompt_editor.setBounds(inner);
 }
 
 void ControlsComponent::layout_musical_rows(juce::Rectangle<int> inner)
 {
-    const int row_h = 26;
-    const int spacing = 4;
-    const int musical_toggle_w = 100;
-    const int bpm_lbl = 36;
-    const int bpm_sl = 108;
-    const int sig_lbl = 28;
-    const int sig_cb = 72;
-    const int q_lbl = 56;
-    const int q_cb = 96;
-    const int hop_lbl = 96;
+    const int row_h = 52;
+    const int spacing = 8;
+    const int musical_toggle_w = 200;
+    const int bpm_lbl = 72;
+    const int bpm_sl = 216;
+    const int sig_lbl = 56;
+    const int sig_cb = 144;
+    const int q_lbl = 112;
+    const int q_cb = 192;
+    const int hop_lbl = 192;
 
     auto row = inner.removeFromTop(row_h);
     m_musical_time_toggle.setBounds(row.removeFromLeft(musical_toggle_w));
@@ -520,29 +634,34 @@ void ControlsComponent::layout_musical_rows(juce::Rectangle<int> inner)
     inner.removeFromTop(spacing);
     row = inner.removeFromTop(row_h);
     m_hop_label.setBounds(row.removeFromLeft(hop_lbl));
-    const auto hop_val_bounds = row.removeFromLeft(juce::jmax(160, row.getWidth() / 2 - 60));
+    const auto hop_val_bounds = row.removeFromLeft(juce::jmax(320, row.getWidth() / 2 - 120));
     m_hop_slider.setBounds(hop_val_bounds);
     m_hop_bars_combo.setBounds(hop_val_bounds);
     row.removeFromLeft(spacing);
-    m_schedule_delay_label.setBounds(row.removeFromLeft(112));
+    m_schedule_delay_label.setBounds(row.removeFromLeft(224));
     const auto delay_val_bounds = row;
     m_schedule_delay_slider.setBounds(delay_val_bounds);
     m_schedule_delay_bars_combo.setBounds(delay_val_bounds);
 
     inner.removeFromTop(spacing);
     row = inner.removeFromTop(row_h);
-    m_click_track_toggle.setBounds(row.removeFromLeft(108));
+    m_click_track_toggle.setBounds(row.removeFromLeft(216));
     row.removeFromLeft(spacing);
-    m_click_vol_label.setBounds(row.removeFromLeft(72));
-    m_click_volume_slider.setBounds(row.removeFromLeft(juce::jmin(160, row.getWidth())));
+    m_click_vol_label.setBounds(row.removeFromLeft(144));
+    m_click_volume_slider.setBounds(row.removeFromLeft(juce::jmin(320, row.getWidth())));
 }
 
 void ControlsComponent::layout_inference_rows(juce::Rectangle<int> inner)
 {
-    const int row_h = 26;
-    const int spacing = 4;
-    const int lbl = 52;
+    const int row_h = 52;
+    const int spacing = 8;
+    const int lbl = 104;
 
+    auto row0 = inner.removeFromTop(row_h);
+    m_pipeline_modality_label.setBounds(row0.removeFromLeft(112));
+    m_pipeline_modality_combo.setBounds(row0.removeFromLeft(320));
+
+    inner.removeFromTop(spacing);
     auto row1 = inner.removeFromTop(row_h);
     auto left = row1.removeFromLeft(row1.getWidth() / 2 - spacing / 2);
     auto right = row1;
@@ -553,21 +672,30 @@ void ControlsComponent::layout_inference_rows(juce::Rectangle<int> inner)
 
     inner.removeFromTop(spacing);
     auto row2 = inner.removeFromTop(row_h);
-    m_cfg_label.setBounds(row2.removeFromLeft(lbl));
-    m_cfg_slider.setBounds(row2);
+    auto cfg_half = row2.removeFromLeft(row2.getWidth() / 2 - spacing / 2);
+    auto xfade_half = row2;
+    m_cfg_label.setBounds(cfg_half.removeFromLeft(lbl));
+    m_cfg_slider.setBounds(cfg_half);
+    m_crossfade_label.setBounds(xfade_half.removeFromLeft(lbl));
+    m_crossfade_slider.setBounds(xfade_half);
 }
 
 void ControlsComponent::layout_session_rows(juce::Rectangle<int> inner)
 {
-    const int row_h = 26;
-    const int spacing = 4;
-    const int btn_w = 112;
-    const int small_toggle_w = 92;
+    const int row_h = 52;
+    const int spacing = 8;
+    const int btn_w = 224;
+    const int small_toggle_w = 184;
+    const int generation_toggle_w = 250;
+    const int inspect_toggle_w = 230;
+    const int loop_toggle_w = 220;
 
     auto row = inner.removeFromTop(row_h);
-    m_generation_toggle.setBounds(row.removeFromLeft(168));
+    m_generation_toggle.setBounds(row.removeFromLeft(generation_toggle_w));
     row.removeFromLeft(spacing);
-    m_loop_last_gen_toggle.setBounds(row.removeFromLeft(130));
+    m_inspect_controls_toggle.setBounds(row.removeFromLeft(inspect_toggle_w));
+    row.removeFromLeft(spacing);
+    m_loop_last_gen_toggle.setBounds(row.removeFromLeft(loop_toggle_w));
     row.removeFromLeft(spacing);
     m_warmup_audio_button.setBounds(row.removeFromLeft(btn_w));
     row.removeFromLeft(spacing);
@@ -579,25 +707,28 @@ void ControlsComponent::layout_session_rows(juce::Rectangle<int> inner)
 
     inner.removeFromTop(spacing);
     row = inner.removeFromTop(row_h);
-    m_reset_button.setBounds(row.removeFromLeft(88));
+    m_reset_button.setBounds(row.removeFromLeft(176));
+    row.removeFromLeft(spacing);
+    m_export_streamgen_ring_button.setBounds(row.removeFromLeft(400));
 }
 
 void ControlsComponent::resized()
 {
-    auto bounds = getLocalBounds().reduced(6);
+    auto bounds = getLocalBounds().reduced(12);
 
-    const int group_inset_top = 16;
-    const int group_inset_bottom = 8;
-    const int group_inset_x = 10;
-    const int inter_group = 8;
-    const int row_h = 26;
-    const int row_spacing = 4;
-    const int grid_gutter = 10;
-    constexpr int k_prompt_editor_min_height = 76;
+    const int group_inset_top = 32;
+    const int group_inset_bottom = 16;
+    const int group_inset_x = 20;
+    const int inter_group = 16;
+    const int row_h = 52;
+    const int row_spacing = 8;
+    const int grid_gutter = 20;
+    constexpr int k_prompt_editor_min_height = 152;
 
-    const int prompt_block = group_inset_top + 18 + 4 + k_prompt_editor_min_height + group_inset_bottom;
+    const int prompt_block = group_inset_top + 36 + 8 + k_prompt_editor_min_height + group_inset_bottom;
     const int musical_block = group_inset_top + row_h + row_spacing + row_h + row_spacing + row_h + group_inset_bottom;
-    const int inference_block = group_inset_top + row_h + row_spacing + row_h + group_inset_bottom;
+    const int inference_block = group_inset_top + row_h + row_spacing + row_h + row_spacing + row_h
+        + group_inset_bottom;
     const int session_block = group_inset_top + row_h + row_spacing + row_h + group_inset_bottom;
     const int grid_row_height = juce::jmax(musical_block, inference_block);
 

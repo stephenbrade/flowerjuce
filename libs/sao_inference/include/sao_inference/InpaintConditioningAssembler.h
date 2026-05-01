@@ -12,6 +12,8 @@ namespace sao {
 /// to the DiT alongside the standard cross-attention and global conditioning.
 struct InpaintConditioning : Conditioning {
     std::vector<InputAddTensor> input_add;
+    /// Flat (B, 1, T) with B=batch; empty means omit (Zenon DiT ONNX has no such input).
+    std::vector<float> enc_enc_mask;
 };
 
 /// Assemble inpainting conditioning with mask gating.
@@ -47,6 +49,24 @@ InpaintConditioning assemble_inpaint_conditioning(
     const std::vector<float>& streamgen_latent,
     const std::vector<float>& inpaint_mask,
     const std::vector<float>& inpaint_masked_input,
+    const std::vector<InputAddKeyDescriptor>& key_descriptors,
+    int latent_channels,
+    int latent_length
+);
+
+/// Assemble conditioning for whale RMS+CQT models (no streamgen_latent).
+///
+/// Fills `inpaint_mask`, `inpaint_masked_input`, `rms`, `cqt` from the provided tensors
+/// in manifest `input_add_keys` order.
+InpaintConditioning assemble_inpaint_conditioning_whale(
+    const std::vector<float>& t5_embeddings,
+    int t5_seq_len,
+    const std::vector<float>& seconds_total_embed,
+    int embed_dim,
+    const std::vector<float>& inpaint_mask,
+    const std::vector<float>& inpaint_masked_input,
+    const std::vector<float>& rms,
+    const std::vector<float>& cqt,
     const std::vector<InputAddKeyDescriptor>& key_descriptors,
     int latent_channels,
     int latent_length

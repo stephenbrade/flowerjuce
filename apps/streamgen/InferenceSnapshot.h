@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace streamgen {
 
@@ -17,6 +18,8 @@ struct InferenceSnapshot {
     size_t t5_sequence_length = 0;
     uint64_t t5_attention_nonzero_positions = 0;
     double wall_clock_ms = 0.0;
+    /// Set when `process_job` throws (e.g. ONNX Runtime failure); cleared on successful completion.
+    std::string last_worker_error;
 };
 
 } // namespace streamgen

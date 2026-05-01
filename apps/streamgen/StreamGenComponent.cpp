@@ -2,9 +2,32 @@
 #include "MusicalTime.h"
 #include "StreamGenDebugLog.h"
 
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <memory>
+
 namespace streamgen {
 
 namespace {
+
+juce::File resolve_repo_relative_manifest(const juce::String& rel)
+{
+    juce::File probe = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+    if (probe.existsAsFile())
+        return probe;
+    juce::File walk = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    for (int depth = 0; depth < 24; ++depth)
+    {
+        juce::File candidate = walk.getChildFile(rel);
+        if (candidate.existsAsFile())
+            return candidate;
+        juce::File parent = walk.getParentDirectory();
+        if (parent == walk)
+            break;
+        walk = parent;
+    }
+    return probe;
+}
 
 constexpr const char* k_default_warmup_audio_rel = "tests/streamgen_slakh_test_audio/prefix-130bpm.wav";
 constexpr const char* k_default_sim_rel = "tests/streamgen_slakh_test_audio/input-130bpm.wav";
@@ -41,7 +64,7 @@ StreamGenComponent::StreamGenComponent(
 {
     m_title_label.setText("streamgen live", juce::dontSendNotification);
     m_title_label.setJustificationType(juce::Justification::centred);
-    juce::FontOptions title_options(juce::Font::getDefaultMonospacedFontName(), 17.0f, juce::Font::bold);
+    juce::FontOptions title_options(juce::Font::getDefaultMonospacedFontName(), 34.0f, juce::Font::bold);
     m_title_label.setFont(juce::Font(title_options));
     addAndMakeVisible(m_title_label);
 
@@ -49,10 +72,15 @@ StreamGenComponent::StreamGenComponent(
     m_drums_waveform.set_label("DRUMS OUTPUT");
     addAndMakeVisible(m_streamgen_audio_waveform);
     addAndMakeVisible(m_drums_waveform);
-    addAndMakeVisible(m_stage_timing);
+    addAndMakeVisible(m_whale_controls_inspect);
+    addAndMakeVisible(m_timing_viewport);
+    m_timing_viewport.setScrollBarsShown(true, false);
+    m_timing_viewport.setScrollBarThickness(10);
+    m_timing_viewport.setViewedComponent(&m_stage_timing, false);
     addAndMakeVisible(m_gen_status);
     addAndMakeVisible(m_controls);
     addAndMakeVisible(m_mixer);
+    m_whale_controls_inspect.setVisible(false);
 
     // Wire up controls callbacks
     m_controls.on_prompt_changed = [this](const juce::String& text)
@@ -77,6 +105,8 @@ StreamGenComponent::StreamGenComponent(
     m_controls.on_keep_ratio_changed = [this](float val)
     {
         auto& sched = m_processor.scheduler();
+        if (sched.whale_keep_ratio_is_fixed())
+            return;
         sched.keep_ratio.store(val, std::memory_order_relaxed);
         if (!sched.musical_time_enabled.load(std::memory_order_relaxed))
         {
@@ -93,6 +123,15 @@ StreamGenComponent::StreamGenComponent(
     m_controls.on_cfg_changed = [this](float val)
     {
         m_processor.scheduler().cfg_scale.store(val, std::memory_order_relaxed);
+    };
+
+    m_controls.on_crossfade_ms_changed = [this](int ms)
+    {
+        if (m_worker != nullptr)
+        {
+            const int sr = m_processor.current_sample_rate();
+            m_worker->crossfade_samples.store(sr * ms / 1000, std::memory_order_relaxed);
+        }
     };
 
     m_controls.on_schedule_delay_changed = [this](float val)
@@ -172,6 +211,9 @@ StreamGenComponent::StreamGenComponent(
 
     m_controls.on_reset_clicked = [this]() { reset_session(); };
 
+    m_controls.on_pipeline_modality_changed = [this](int id) { reload_pipeline_for_modality(id); };
+    m_controls.on_export_streamgen_ring_clicked = [this]() { export_streamgen_ring_wav_5s(); };
+
     m_controls.on_generation_enabled_changed = [this](bool enabled)
     {
         m_processor.scheduler().generation_enabled.store(enabled, std::memory_order_relaxed);
@@ -183,6 +225,15 @@ StreamGenComponent::StreamGenComponent(
         }
         DBG("StreamGenComponent: generation " + juce::String(enabled ? "enabled" : "disabled"));
         streamgen_log("UI: generation_enabled=" + juce::String(enabled ? "true" : "false"));
+    };
+    m_controls.on_inspect_controls_changed = [this](bool enabled)
+    {
+        m_show_controls_inspect = enabled;
+        m_whale_controls_inspect.setVisible(enabled);
+        if (m_worker != nullptr)
+            m_worker->set_controls_inspect_enabled(enabled);
+        resized();
+        streamgen_log("UI: inspect_controls=" + juce::String(enabled ? "true" : "false"));
     };
 
     m_mixer.on_streamgen_audio_gain_changed = [this](float val)
@@ -202,7 +253,7 @@ StreamGenComponent::StreamGenComponent(
         m_processor.loop_last_generation.load(std::memory_order_relaxed));
     m_controls.sync_click_track_from_processor(m_processor);
 
-    setSize(1000, 720);
+    setSize(2000, 1440);
     startTimerHz(18);
 }
 
@@ -217,16 +268,17 @@ void StreamGenComponent::load_pipeline(
     const std::string& manifest_path,
     bool use_cuda,
     bool use_coreml,
-    bool use_mlx_vae)
+    bool use_mlx_vae,
+    const std::string& whale_ref_audio_path)
 {
     streamgen_log("load_pipeline: removeAudioCallback (safe window for processor.configure / ring rebuild)");
     m_device_manager.removeAudioCallback(&m_processor);
 
     m_worker = std::make_unique<InferenceWorker>(m_processor);
 
-    if (!m_worker->load_pipeline(manifest_path, use_cuda, use_coreml, use_mlx_vae))
+    if (!m_worker->load_pipeline(manifest_path, use_cuda, use_coreml, use_mlx_vae, whale_ref_audio_path))
     {
-        DBG("StreamGenComponent: FAILED to load pipeline from " + juce::String(manifest_path));
+        DBG("StreamGenComponent: FAILED to load pipeline from " + juceStringFromUtf8View(manifest_path));
         streamgen_log("load_pipeline: FAILED, re-attaching audio callback");
         m_worker.reset();
         reattach_audio_callback_after_pipeline_load();
@@ -237,15 +289,72 @@ void StreamGenComponent::load_pipeline(
     // Warmup audio uses absolute_sample_pos % loop; this avoids a stale playhead after reload.
     m_processor.reset_timeline_and_transport();
 
-    try_load_default_audio_from_repo(juce::File(manifest_path));
+    juce::File manifest_file_juce(juceStringFromUtf8View(manifest_path));
+    try_load_default_audio_from_repo(manifest_file_juce);
+
+    const juce::String manifest_basename = manifest_file_juce.getFileName();
+    if (manifest_basename == juce::String("whale_pipeline_manifest.json"))
+    {
+        m_processor.apply_whale_live_scheduler_defaults();
+        streamgen_log("load_pipeline: whale live scheduler defaults applied (after default audio)");
+        m_controls.set_whale_keep_ratio_locked(
+            true,
+            m_processor.scheduler().keep_ratio.load(std::memory_order_relaxed));
+        m_controls.set_whale_cfg_steps_defaults(true);
+        // Whale AR cold-start requires the exact prompt "whale"; anything else (including the
+        // Zenon default "percussion") poisons the first block's conditioning and yields
+        // corrupted generations that do not recover until the carry happens to stabilise.
+        m_controls.set_whale_prompt_locked(true);
+        if (m_worker != nullptr)
+            m_worker->set_prompt("whale");
+    }
+    else if (manifest_basename == juce::String("fsd50k_pipeline_manifest.json"))
+    {
+        m_processor.apply_whale_live_scheduler_defaults();
+        streamgen_log("load_pipeline: fsd50k live scheduler defaults applied (after default audio)");
+        m_controls.set_whale_keep_ratio_locked(
+            true,
+            m_processor.scheduler().keep_ratio.load(std::memory_order_relaxed));
+        m_controls.set_whale_cfg_steps_defaults(true);
+        m_controls.set_whale_prompt_locked(false, false);
+        if (m_worker != nullptr)
+            m_worker->set_prompt(m_controls.get_prompt_text().toStdString());
+    }
+    else
+    {
+        m_controls.set_whale_keep_ratio_locked(
+            false,
+            m_processor.scheduler().keep_ratio.load(std::memory_order_relaxed));
+        m_controls.set_whale_cfg_steps_defaults(false);
+        m_controls.set_whale_prompt_locked(false);
+        if (m_worker != nullptr)
+            m_worker->set_prompt("percussion");
+    }
 
     reattach_audio_callback_after_pipeline_load();
 
     m_controls.sync_hop_delay_controls_from_scheduler(m_processor.scheduler());
 
     m_worker->startThread(juce::Thread::Priority::high);
+    m_worker->set_controls_inspect_enabled(m_show_controls_inspect);
     DBG("StreamGenComponent: inference worker started");
     streamgen_log("load_pipeline: worker thread started");
+
+    m_pipeline_manifest_path = manifest_path;
+    m_whale_ref_audio_path = whale_ref_audio_path;
+    m_pipeline_use_cuda = use_cuda;
+    m_pipeline_use_coreml = use_coreml;
+    m_pipeline_use_mlx_vae = use_mlx_vae;
+    {
+        const juce::File mf(juceStringFromUtf8View(manifest_path));
+        const juce::String fname = mf.getFileName();
+        int pipeline_combo_id = 1;
+        if (fname == juce::String("whale_pipeline_manifest.json"))
+            pipeline_combo_id = 2;
+        else if (fname == juce::String("fsd50k_pipeline_manifest.json"))
+            pipeline_combo_id = 3;
+        m_controls.set_pipeline_modality_combo_id(pipeline_combo_id, juce::dontSendNotification);
+    }
 }
 
 void StreamGenComponent::reset_session()
@@ -255,6 +364,8 @@ void StreamGenComponent::reset_session()
     if (m_worker != nullptr)
         m_worker->stopThread(8000);
     m_processor.reset_timeline_and_transport();
+    if (m_worker != nullptr)
+        m_worker->clear_whale_block_ar_carry_state();
     if (m_worker != nullptr)
         m_worker->startThread(juce::Thread::Priority::high);
     reattach_audio_callback_after_pipeline_load();
@@ -304,12 +415,12 @@ void StreamGenComponent::resized()
 {
     auto bounds = getLocalBounds();
 
-    const int title_height = 30;
-    const int sidebar_width = 160;
+    const int title_height = 60;
+    const int sidebar_width = 320;
     // Controls: full-width prompt, (musical | inference) grid row, full-width session.
-    const int controls_height = 360;
-    const int waveform_min_height = 100;
-    const int mixer_width = 80;
+    const int controls_height = 720;
+    const int waveform_min_height = 200;
+    const int mixer_width = 160;
 
     // Title bar
     m_title_label.setBounds(bounds.removeFromTop(title_height));
@@ -319,11 +430,24 @@ void StreamGenComponent::resized()
 
     // Right sidebar: timing + status + mixer stacked vertically
     auto sidebar = bounds.removeFromRight(sidebar_width);
-    m_mixer.setBounds(sidebar.removeFromBottom(180));
+    m_mixer.setBounds(sidebar.removeFromBottom(360));
     m_gen_status.setBounds(sidebar.removeFromBottom(sidebar.getHeight() / 2));
-    m_stage_timing.setBounds(sidebar);
+    m_timing_viewport.setBounds(sidebar);
+    m_stage_timing.setSize(
+        juce::jmax(1, m_timing_viewport.getWidth() - m_timing_viewport.getScrollBarThickness()),
+        StageTimingComponent::preferred_content_height());
 
-    // Main area: two waveforms stacked
+    // Main area: two waveforms stacked + optional whale controls panel
+    constexpr int whale_controls_height = 170;
+    const bool show_controls_panel = m_show_controls_inspect;
+    juce::Rectangle<int> controls_panel_bounds;
+    if (show_controls_panel)
+    {
+        controls_panel_bounds = bounds.removeFromBottom(whale_controls_height);
+        controls_panel_bounds = controls_panel_bounds.reduced(0, 4);
+    }
+    m_whale_controls_inspect.setBounds(controls_panel_bounds);
+
     int available_height = bounds.getHeight();
     int waveform_height = std::max(waveform_min_height, available_height / 2);
 
@@ -472,6 +596,18 @@ void StreamGenComponent::timerCallback()
     {
         auto timing = m_worker->last_timing();
         m_stage_timing.update(timing);
+        if (m_show_controls_inspect)
+        {
+            auto preview = m_worker->last_whale_controls_preview();
+            m_whale_controls_inspect.update(
+                preview.job_id,
+                preview.rms,
+                preview.cqt,
+                preview.used_rms_onnx,
+                preview.used_cqt_onnx,
+                preview.rms_compute_ms,
+                preview.cqt_compute_ms);
+        }
     }
 
     // Update status
@@ -483,9 +619,11 @@ void StreamGenComponent::timerCallback()
         source_label = "Live Mic";
 
     juce::String land_timeline;
+    juce::String worker_err;
     if (m_worker != nullptr && m_worker->is_loaded())
     {
         InferenceSnapshot snap = m_worker->last_snapshot();
+        worker_err = juce::String(snap.last_worker_error);
         if (snap.job.job_id >= 0)
         {
             land_timeline = juce::String(format_time(snap.job.output_start_sample(), sr))
@@ -515,14 +653,15 @@ void StreamGenComponent::timerCallback()
         source_label,
         land_timeline,
         drums_hold,
-        phase_label);
+        phase_label,
+        worker_err);
 }
 
 void StreamGenComponent::show_audio_settings()
 {
     auto* selector = new juce::AudioDeviceSelectorComponent(
         m_device_manager, 1, 1, 2, 2, false, false, true, true);
-    selector->setSize(500, 400);
+    selector->setSize(1000, 800);
 
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned(selector);
@@ -650,6 +789,67 @@ void StreamGenComponent::try_load_default_audio_from_repo(const juce::File& mani
 
     if (loaded_any)
         apply_default_musical_grid_preset();
+}
+
+void StreamGenComponent::reload_pipeline_for_modality(int combo_id)
+{
+    juce::String rel = "models/zenon/zenon_pipeline_manifest.json";
+    if (combo_id == 2)
+        rel = "models/whale/whale_pipeline_manifest.json";
+    else if (combo_id == 3)
+        rel = "models/fsd50k/fsd50k_pipeline_manifest.json";
+    juce::File f = resolve_repo_relative_manifest(rel);
+    if (!f.existsAsFile())
+    {
+        streamgen_log("reload_pipeline_for_modality: not found: " + f.getFullPathName());
+        return;
+    }
+    load_pipeline(
+        f.getFullPathName().toStdString(),
+        m_pipeline_use_cuda,
+        m_pipeline_use_coreml,
+        m_pipeline_use_mlx_vae,
+        m_whale_ref_audio_path);
+}
+
+void StreamGenComponent::export_streamgen_ring_wav_5s()
+{
+    const int sr = m_processor.current_sample_rate();
+    const int64_t abs = m_processor.scheduler().absolute_sample_pos();
+    const int64_t want = static_cast<int64_t>(sr) * 5;
+    const int64_t n = juce::jmin(abs, want);
+    if (n <= 0)
+        return;
+    const int64_t start = abs - n;
+    auto buf = m_processor.snapshot_streamgen_audio(start, n);
+    juce::AudioBuffer<float> ab(2, static_cast<int>(n));
+    for (int i = 0; i < static_cast<int>(n); ++i)
+    {
+        ab.setSample(0, i, buf[static_cast<size_t>(i)]);
+        ab.setSample(1, i, buf[static_cast<size_t>(static_cast<size_t>(n) + static_cast<size_t>(i))]);
+    }
+
+    juce::File out_file = juce::File::getSpecialLocation(juce::File::userDesktopDirectory)
+                              .getChildFile("streamgen_ring_last5s.wav");
+    juce::WavAudioFormat wav_format;
+    std::unique_ptr<juce::FileOutputStream> out_stream = std::make_unique<juce::FileOutputStream>(out_file);
+    if (!out_stream->openedOk())
+        return;
+
+    std::unique_ptr<juce::AudioFormatWriter> writer(wav_format.createWriterFor(
+        out_stream.release(),
+        static_cast<double>(sr),
+        static_cast<unsigned int>(ab.getNumChannels()),
+        16,
+        {},
+        0));
+    if (writer == nullptr)
+        return;
+
+    writer->writeFromAudioSampleBuffer(ab, 0, ab.getNumSamples());
+    writer.reset();
+    DBG("StreamGenComponent: wrote " + out_file.getFullPathName());
+    streamgen_log("export_streamgen_ring_wav_5s: " + out_file.getFullPathName());
 }
 
 } // namespace streamgen

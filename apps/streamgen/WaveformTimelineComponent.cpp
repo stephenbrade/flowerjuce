@@ -99,11 +99,11 @@ float keep_highlight_band_height(float waveform_height)
 
 void draw_region_tag(juce::Graphics& g, float x, float y, const juce::String& text, juce::Colour fg, juce::Colour tag_bg)
 {
-    juce::Font font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::bold));
+    juce::Font font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::bold));
     g.setFont(font);
-    const float pad = 3.0f;
+    const float pad = 6.0f;
     const float tw = static_cast<float>(font.getStringWidth(text)) + pad * 2.0f;
-    const float th = 14.0f;
+    const float th = 28.0f;
     g.setColour(tag_bg);
     g.fillRoundedRectangle(x, y, tw, th, 3.0f);
     g.setColour(fg);
@@ -143,13 +143,13 @@ void draw_generation_land_marker(
     juce::Colour accent = palette_edge_colour(rec.job_id, lf);
     const juce::Colour terminal = lf.findColour(juce::Label::textColourId);
     const juce::Colour panel_fill = lf.findColour(juce::ComboBox::backgroundColourId);
-    const float y_line_top = wf_top + 14.0f;
+    const float y_line_top = wf_top + 28.0f;
     const float y_line_bot = wf_top + wf_h - 3.0f;
     g.setColour(accent.withAlpha(0.95f));
     g.drawLine(x, y_line_top, x, y_line_bot, 3.0f);
 
     juce::Path head;
-    const float tip_y = wf_top + 8.0f;
+    const float tip_y = wf_top + 16.0f;
     head.addTriangle(x, tip_y - 6.0f, x - 6.0f, tip_y + 2.0f, x + 6.0f, tip_y + 2.0f);
     g.setColour(accent.brighter(0.15f));
     g.fillPath(head);
@@ -166,9 +166,9 @@ void draw_generation_land_marker(
     }
     juce::String line_b = "wall " + format_clock_ms(rec.completed_system_ms);
 
-    juce::Font lbl_font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 9.0f, juce::Font::bold));
+    juce::Font lbl_font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 18.0f, juce::Font::bold));
     g.setFont(lbl_font);
-    const float tw = juce::jmax(160.0f, static_cast<float>(lbl_font.getStringWidth(line_a)) + 12.0f);
+    const float tw = juce::jmax(320.0f, static_cast<float>(lbl_font.getStringWidth(line_a)) + 24.0f);
     float tx = x + 8.0f;
     if (tx + tw > panel_w - 4.0f)
         tx = x - tw - 6.0f;
@@ -176,17 +176,17 @@ void draw_generation_land_marker(
         tx = 4.0f;
     const float ty = wf_top + wf_h * 0.52f;
     g.setColour(panel_fill.withAlpha(0.88f));
-    g.fillRoundedRectangle(tx, ty, tw, 30.0f, 4.0f);
+    g.fillRoundedRectangle(tx, ty, tw, 60.0f, 4.0f);
     g.setColour(accent.brighter(0.25f));
-    g.drawRoundedRectangle(tx, ty, tw, 30.0f, 4.0f, 1.0f);
+    g.drawRoundedRectangle(tx, ty, tw, 60.0f, 4.0f, 1.0f);
     g.setColour(terminal.withAlpha(0.95f));
-    g.drawText(line_a, juce::roundToInt(tx + 4), juce::roundToInt(ty + 3),
-               juce::roundToInt(tw - 8), 12, juce::Justification::centredLeft);
+    g.drawText(line_a, juce::roundToInt(tx + 8), juce::roundToInt(ty + 6),
+               juce::roundToInt(tw - 16), 24, juce::Justification::centredLeft);
     g.setFont(
-        juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 8.5f, juce::Font::plain)));
+        juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 17.0f, juce::Font::plain)));
     g.setColour(terminal.withAlpha(0.75f));
-    g.drawText(line_b, juce::roundToInt(tx + 4), juce::roundToInt(ty + 15),
-               juce::roundToInt(tw - 8), 12, juce::Justification::centredLeft);
+    g.drawText(line_b, juce::roundToInt(tx + 8), juce::roundToInt(ty + 30),
+               juce::roundToInt(tw - 16), 24, juce::Justification::centredLeft);
 }
 
 } // namespace
@@ -299,7 +299,7 @@ juce::String WaveformTimelineComponent::tooltip_for_timeline_x(int x) const
 void WaveformTimelineComponent::mouseMove(const juce::MouseEvent& event)
 {
     const int h = getHeight();
-    const int timeline_height = 16;
+    const int timeline_height = 32;
     const int timeline_y = h - timeline_height;
     if (event.y >= timeline_y)
         setTooltip(tooltip_for_timeline_x(event.x));
@@ -341,20 +341,20 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
     const int w = bounds.getWidth();
     const int h = bounds.getHeight();
 
-    const int label_height = 18;
-    const int timeline_height = 16;
+    const int label_height = 36;
+    const int timeline_height = 32;
     const int waveform_top = label_height;
     const int waveform_height = h - label_height - timeline_height;
     const int timeline_y = h - timeline_height;
 
     g.setColour(terminal);
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::plain)));
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 26.0f, juce::Font::plain)));
     g.drawText(m_label, 4, 0, w / 2, label_height, juce::Justification::centredLeft);
 
     if (m_source_tag.isNotEmpty())
     {
         g.setColour(accent_green);
-        g.drawText(m_source_tag, w / 2, 0, w / 2 - 4, label_height, juce::Justification::centredRight);
+        g.drawText(m_source_tag, w / 2, 0, w / 2 - 8, label_height, juce::Justification::centredRight);
     }
 
     if (w <= 0 || waveform_height <= 0)
@@ -452,10 +452,10 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
             else
                 lbl += " @" + format_clock_ms(rec.scheduled_system_ms);
 
-            const int meta_y = waveform_top + static_cast<int>(band) + 6 + timeline_job_index * 15;
+            const int meta_y = waveform_top + static_cast<int>(band) + 12 + timeline_job_index * 30;
             g.setColour(terminal.withAlpha(0.85f));
-            g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain)));
-            g.drawText(lbl, static_cast<int>(input_lo) + 2, meta_y, 280, 14, juce::Justification::centredLeft);
+            g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::plain)));
+            g.drawText(lbl, static_cast<int>(input_lo) + 2, meta_y, 560, 28, juce::Justification::centredLeft);
             ++timeline_job_index;
         }
     }
@@ -601,21 +601,21 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
     {
         juce::Path notch;
         const float tip_y = static_cast<float>(waveform_top);
-        notch.addTriangle(x_now - 6.0f, tip_y, x_now + 6.0f, tip_y, x_now, tip_y + 7.0f);
+        notch.addTriangle(x_now - 6.0f, tip_y, x_now + 6.0f, tip_y, x_now, tip_y + 14.0f);
         g.setColour(playhead_fill);
         g.fillPath(notch);
         g.setColour(playhead_edge);
         g.strokePath(notch, juce::PathStrokeType(1.0f));
     }
     g.setColour(playhead_fill);
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 9.0f, juce::Font::bold)));
-    g.drawText("NOW", juce::roundToInt(x_now) - 18, waveform_top + 3, 36, 12, juce::Justification::centred);
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 18.0f, juce::Font::bold)));
+    g.drawText("NOW", juce::roundToInt(x_now) - 36, waveform_top + 6, 72, 24, juce::Justification::centred);
 
     g.setColour(panel.darker(0.35f));
     g.fillRect(0, timeline_y, w, timeline_height);
 
     g.setColour(terminal.withAlpha(0.55f));
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain)));
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::plain)));
 
     const double seconds_visible = static_cast<double>(m_visible_seconds);
     const double now_sec = samples_to_seconds(m_absolute_pos, m_sample_rate);
@@ -632,7 +632,7 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
             double frac = (t - start_seconds) / seconds_visible;
             int px = static_cast<int>(frac * w);
             g.drawVerticalLine(px, static_cast<float>(timeline_y),
-                               static_cast<float>(timeline_y + 4));
+                               static_cast<float>(timeline_y + 8));
 
             int total_secs = static_cast<int>(t);
             if (total_secs >= 0)
@@ -640,7 +640,7 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
                 int mins = total_secs / 60;
                 int secs = total_secs % 60;
                 juce::String label = juce::String::formatted("%d:%02d", mins, secs);
-                g.drawText(label, px - 20, timeline_y + 3, 40, 12, juce::Justification::centred);
+                g.drawText(label, px - 40, timeline_y + 6, 80, 24, juce::Justification::centred);
             }
         }
     }
@@ -661,21 +661,21 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
             const float x = sample_to_x(s_tick, m_absolute_pos, m_sample_rate, m_visible_seconds, static_cast<float>(w));
             const int px = juce::roundToInt(x);
             const bool is_bar_line = (bpb > 0) && (kb % bpb == 0);
-            const float tick_bot = is_bar_line ? static_cast<float>(timeline_y + 6) : static_cast<float>(timeline_y + 4);
+            const float tick_bot = is_bar_line ? static_cast<float>(timeline_y + 12) : static_cast<float>(timeline_y + 8);
             g.drawVerticalLine(px, static_cast<float>(timeline_y), tick_bot);
 
             if (is_bar_line && kb >= 0)
             {
                 const int bar_num = kb / bpb + 1;
                 juce::String label = juce::String(bar_num);
-                g.drawText(label, px - 14, timeline_y + 3, 28, 12, juce::Justification::centred);
+                g.drawText(label, px - 28, timeline_y + 6, 56, 24, juce::Justification::centred);
             }
         }
 
         juce::String sig_h = juce::String(m_paint_beats_per_bar) + "/" + juce::String(m_paint_time_sig_d);
         g.setColour(terminal.withAlpha(0.5f));
-        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 8.5f, juce::Font::plain)));
-        g.drawText(sig_h, w - 40, timeline_y + 1, 36, 12, juce::Justification::centredRight);
+        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 17.0f, juce::Font::plain)));
+        g.drawText(sig_h, w - 80, timeline_y + 2, 72, 24, juce::Justification::centredRight);
     }
 
     g.setColour(playhead_fill);

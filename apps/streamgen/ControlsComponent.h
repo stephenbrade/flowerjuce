@@ -25,6 +25,7 @@ public:
     std::function<void(float)> on_keep_ratio_changed;
     std::function<void(int)> on_steps_changed;
     std::function<void(float)> on_cfg_changed;
+    std::function<void(int)> on_crossfade_ms_changed;
     std::function<void(bool)> on_musical_time_changed;
     std::function<void(float)> on_bpm_changed;
     std::function<void(int, int)> on_time_signature_changed;
@@ -35,12 +36,18 @@ public:
     std::function<void()> on_simulate_clicked;
     std::function<void()> on_audio_settings_clicked;
     std::function<void()> on_reset_clicked;
+    /// 1 = Zenon, 2 = Whale, 3 = FSD50K (manifest filenames in `StreamGenComponent`).
+    std::function<void(int)> on_pipeline_modality_changed;
+    std::function<void()> on_export_streamgen_ring_clicked;
     std::function<void(bool)> on_generation_enabled_changed;
+    std::function<void(bool)> on_inspect_controls_changed;
     std::function<void(bool)> on_click_track_enabled_changed;
     std::function<void(float)> on_click_track_volume_changed;
 
     /// Set the prompt text (e.g. when loading saved state).
     void set_prompt(const juce::String& text) { m_prompt_editor.setText(text, false); }
+
+    juce::String get_prompt_text() const { return m_prompt_editor.getText(); }
 
     /// Sync musical toggle, BPM, sig, quantize, hop, land delay, and loop-last toggle (no callbacks).
     void sync_time_mode_from_scheduler(const GenerationScheduler& sched, bool loop_last_generation_enabled);
@@ -57,6 +64,21 @@ public:
 
     /// Sync click metronome toggle and volume from processor atomics (no callbacks).
     void sync_click_track_from_processor(const StreamGenProcessor& processor);
+
+    /// Select Zenon (id 1) vs Whale (id 2) without firing `on_pipeline_modality_changed`.
+    void set_pipeline_modality_combo_id(int id, juce::NotificationType notification);
+
+    /// Whale: keep ratio is driven by block-AR (208-of-255 latents); disable slider and show `display_keep`.
+    void set_whale_keep_ratio_locked(bool locked, float display_keep);
+
+    /// Whale: lock CFG at 1.0 (disabled slider) and set steps to 32; Zenon: restore defaults.
+    void set_whale_cfg_steps_defaults(bool whale_mode);
+
+    /// Whale AR requires the text prompt to be exactly "whale" — empty / other prompts (e.g.
+    /// Zenon's "percussion" default) produce corrupted cold-start generations. When locked,
+    /// the editor is forced to "whale" and disabled; when unlocked, the editor is re-enabled
+    /// and optionally reset to the Zenon default (`reset_prompt_to_percussion_when_unlock`).
+    void set_whale_prompt_locked(bool locked, bool reset_prompt_to_percussion_when_unlock = true);
 
 private:
     static int time_sig_combo_index_for(int numerator, int denominator);
@@ -107,14 +129,22 @@ private:
     juce::Label m_cfg_label;
     juce::Slider m_cfg_slider;
 
+    juce::Label m_crossfade_label;
+    juce::Slider m_crossfade_slider;
+
+    juce::Label m_pipeline_modality_label;
+    juce::ComboBox m_pipeline_modality_combo;
+
     juce::GroupComponent m_group_session{"Session & I/O"};
     juce::ToggleButton m_generation_toggle{"Enable Generation"};
+    juce::ToggleButton m_inspect_controls_toggle{"Inspect controls"};
     juce::ToggleButton m_loop_last_gen_toggle{"Loop last gen"};
     juce::TextButton m_warmup_audio_button{"Load Warmup Audio"};
     juce::ToggleButton m_warmup_audio_route_toggle{"Warmup out"};
     juce::TextButton m_simulate_button{"Simulate..."};
     juce::TextButton m_audio_settings_button{"Audio Settings"};
     juce::TextButton m_reset_button{"Reset"};
+    juce::TextButton m_export_streamgen_ring_button{"Export streamgen 5s WAV"};
 };
 
 } // namespace streamgen

@@ -30,10 +30,12 @@ target_sources(StreamGenCLI PRIVATE
 
 target_include_directories(StreamGenCLI PRIVATE
     ${STREAMGEN_APP_DIR}
+    "${SAO_CNPY_SOURCE_DIR}"
 )
 
 target_link_libraries(StreamGenCLI PRIVATE
     sao_inference
+    cnpy-static
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats

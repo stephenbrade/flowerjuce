@@ -158,6 +158,7 @@ void StreamGenProcessor::rebuild_ring_buffers(int ring_sample_rate)
 {
     if (ring_sample_rate <= 0)
         return;
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
     m_ring_buffer_size = ring_sample_rate * RING_BUFFER_SECONDS;
     m_streamgen_audio_ring.assign(static_cast<size_t>(m_ring_buffer_size) * NUM_CHANNELS, 0.0f);
     m_drums_output_ring.assign(static_cast<size_t>(m_ring_buffer_size) * NUM_CHANNELS, 0.0f);
@@ -252,21 +253,29 @@ void StreamGenProcessor::configure(const ModelConstants& constants)
 
 void StreamGenProcessor::audioDeviceAboutToStart(juce::AudioIODevice* device)
 {
+    if (device == nullptr)
+    {
+        DBG("StreamGenProcessor::audioDeviceAboutToStart: device is null");
+        streamgen_log("audioDeviceAboutToStart: device=<null> — early return");
+        return;
+    }
+
     m_current_sample_rate = static_cast<int>(device->getCurrentSampleRate());
     m_scheduler.set_playback_sample_rate(m_current_sample_rate);
     rebuild_ring_buffers(m_current_sample_rate);
     rebuild_click_impulses();
     {
-        const int blocksz = device != nullptr ? device->getCurrentBufferSizeSamples() : 0;
+        const int blocksz = device->getCurrentBufferSizeSamples();
         const size_t cap = static_cast<size_t>(juce::jmax(1024, blocksz));
         if (m_sim_callback_scratch.size() < cap)
             m_sim_callback_scratch.assign(cap, 0.0f);
     }
     DBG("StreamGenProcessor: audio device starting, sample_rate=" + juce::String(m_current_sample_rate));
-    juce::String io_name = device != nullptr ? device->getName() : juce::String("<null>");
-    streamgen_log("audioDeviceAboutToStart: device=" + io_name
+    streamgen_log("audioDeviceAboutToStart: device=" + device->getName()
         + " sr=" + juce::String(m_current_sample_rate)
-        + " buf=" + juce::String(device != nullptr ? device->getCurrentBufferSizeSamples() : 0)
+        + " buf=" + juce::String(device->getCurrentBufferSizeSamples())
+        + " in_ch=" + juce::String(device->getActiveInputChannels().countNumberOfSetBits())
+        + " out_ch=" + juce::String(device->getActiveOutputChannels().countNumberOfSetBits())
         + " sched_eff_hz=" + juce::String(m_scheduler.effective_playback_rate_hz()));
 }
 
@@ -762,13 +771,16 @@ int64_t StreamGenProcessor::absolute_to_ring_index(int64_t absolute_sample) cons
 
 std::vector<float> StreamGenProcessor::snapshot_streamgen_audio(int64_t window_start, int64_t num_samples)
 {
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
     std::vector<float> result(static_cast<size_t>(num_samples) * NUM_CHANNELS, 0.0f);
 
     for (int64_t i = 0; i < num_samples; ++i)
     {
-        int64_t ring_idx = absolute_to_ring_index(window_start + i);
+        const int64_t abs_sample = window_start + i;
+        if (abs_sample < 0)
+            continue;
+        int64_t ring_idx = absolute_to_ring_index(abs_sample);
         size_t base = static_cast<size_t>(ring_idx * NUM_CHANNELS);
-        // Row-major (2, N): left block then right block
         result[static_cast<size_t>(i)] = m_streamgen_audio_ring[base];
         result[static_cast<size_t>(num_samples + i)] = m_streamgen_audio_ring[base + 1];
     }
@@ -778,6 +790,7 @@ std::vector<float> StreamGenProcessor::snapshot_streamgen_audio(int64_t window_s
 
 std::vector<float> StreamGenProcessor::snapshot_drums_output(int64_t window_start, int64_t num_samples)
 {
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
     std::vector<float> result(static_cast<size_t>(num_samples) * NUM_CHANNELS, 0.0f);
 
     for (int64_t i = 0; i < num_samples; ++i)
@@ -793,6 +806,7 @@ std::vector<float> StreamGenProcessor::snapshot_drums_output(int64_t window_star
 
 std::vector<float> StreamGenProcessor::snapshot_streamgen_audio_for_vae(int64_t window_start, int64_t num_samples)
 {
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
     assert(num_samples > 0);
     std::vector<float> raw = snapshot_streamgen_audio(window_start, num_samples);
     assert(static_cast<int64_t>(raw.size()) == num_samples * NUM_CHANNELS);
@@ -809,6 +823,7 @@ std::vector<float> StreamGenProcessor::snapshot_input_audio_for_vae(
     int64_t num_samples,
     int64_t keep_end_sample)
 {
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
     assert(num_samples > 0);
     assert(keep_end_sample >= window_start);
     assert(keep_end_sample <= window_start + num_samples);
@@ -865,12 +880,115 @@ std::vector<float> StreamGenProcessor::snapshot_input_audio_for_vae(
     return out;
 }
 
+namespace {
+
+constexpr int kWhaleBlockAudioSamples = 96256;
+
+} // namespace
+
+void StreamGenProcessor::apply_whale_live_scheduler_defaults()
+{
+    auto& s = m_scheduler;
+    s.musical_time_enabled.store(false);
+    s.quantize_launch_beats.store(0);
+
+    const int ds = m_constants.downsampling_ratio;
+    const int block_latent = kWhaleBlockAudioSamples / ds;
+    const int Tlat = m_constants.latent_length;
+    const float sr = static_cast<float>(m_constants.sample_rate);
+
+    const float hop_s = static_cast<float>(kWhaleBlockAudioSamples) / sr;
+    const float delay_s = 2.0f * hop_s;
+
+    s.schedule_delay_seconds.store(delay_s);
+    s.schedule_delay_bars.store(0.0f);
+    s.schedule_delay_beats.store(0.0f);
+
+    const float kr = (Tlat > block_latent)
+        ? static_cast<float>(Tlat - block_latent) / static_cast<float>(Tlat)
+        : 0.5f;
+    s.set_whale_fixed_keep_ratio(kr);
+    s.keep_ratio.store(kr);
+    s.hop_seconds.store(hop_s);
+    s.steps.store(20);
+    s.cfg_scale.store(1.0f);
+
+    streamgen_log(juce::String::formatted(
+        "apply_whale_live_scheduler_defaults: delay_s=%.3f hop_s=%.3f keep_ratio=%.4f steps=20 cfg=1.0 (Whale %d-of-%d latents) musical=0 quant=0",
+        delay_s,
+        hop_s,
+        kr,
+        Tlat - block_latent,
+        Tlat));
+}
+
+void StreamGenProcessor::set_whale_parity_control_mono_timeline(std::vector<float> mono_model_sr_timeline)
+{
+    m_whale_parity_control_mono_timeline = std::move(mono_model_sr_timeline);
+}
+
+void StreamGenProcessor::clear_whale_parity_control_mono_timeline()
+{
+    m_whale_parity_control_mono_timeline.clear();
+}
+
+void StreamGenProcessor::snapshot_streamgen_mono_whale_window(int64_t keep_end_sample, std::vector<float>& mono_model_rate)
+{
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
+    mono_model_rate.clear();
+    const int need_model = m_constants.latent_length * m_constants.downsampling_ratio;
+    const int model_sr = m_constants.sample_rate;
+    const int pb_sr = m_scheduler.effective_playback_rate_hz();
+    if (need_model <= 0 || model_sr <= 0 || pb_sr <= 0)
+        return;
+    const double wall = static_cast<double>(need_model) / static_cast<double>(model_sr);
+    const int need_pb = juce::jmax(1, (int)std::llround(wall * static_cast<double>(pb_sr)));
+    const int64_t win_start = keep_end_sample - static_cast<int64_t>(need_pb);
+    std::vector<float> lr;
+    if (!m_whale_parity_control_mono_timeline.empty())
+    {
+        lr.resize(static_cast<size_t>(need_pb * NUM_CHANNELS));
+        const int64_t tlen = static_cast<int64_t>(m_whale_parity_control_mono_timeline.size());
+        for (int i = 0; i < need_pb; ++i)
+        {
+            const int64_t abs_s = win_start + static_cast<int64_t>(i);
+            float v = 0.0f;
+            if (abs_s >= 0 && abs_s < tlen)
+                v = m_whale_parity_control_mono_timeline[static_cast<size_t>(abs_s)];
+            lr[static_cast<size_t>(i)] = v;
+            lr[static_cast<size_t>(need_pb + static_cast<size_t>(i))] = v;
+        }
+    }
+    else
+        lr = snapshot_streamgen_audio(win_start, need_pb);
+    if (static_cast<int>(lr.size()) != need_pb * NUM_CHANNELS)
+        return;
+    mono_model_rate.resize(static_cast<size_t>(need_model));
+    const float* L = lr.data();
+    const float* R = lr.data() + static_cast<size_t>(need_pb);
+    const double ratio = static_cast<double>(pb_sr) / static_cast<double>(model_sr);
+    const int last = need_pb - 1;
+    for (int j = 0; j < need_model; ++j)
+    {
+        const double src_f = static_cast<double>(j) / ratio;
+        const int i0 = static_cast<int>(std::floor(src_f));
+        const float frac = static_cast<float>(src_f - std::floor(src_f));
+        const int i0c = juce::jlimit(0, last, i0);
+        const int i1c = juce::jlimit(0, last, i0 + 1);
+        const float m = 0.5f
+            * (L[static_cast<size_t>(i0c)] * (1.0f - frac) + L[static_cast<size_t>(i1c)] * frac
+                + R[static_cast<size_t>(i0c)] * (1.0f - frac) + R[static_cast<size_t>(i1c)] * frac);
+        mono_model_rate[static_cast<size_t>(j)] = m;
+    }
+}
+
 void StreamGenProcessor::write_output(
     const std::vector<float>& audio,
     int64_t start_sample,
     int64_t num_samples,
     int crossfade_samples)
 {
+    std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
     assert(static_cast<int64_t>(audio.size()) >= num_samples * NUM_CHANNELS);
     crossfade_samples = std::min(crossfade_samples, static_cast<int>(num_samples));
 
@@ -959,6 +1077,12 @@ void StreamGenProcessor::fill_recent_streamgen_audio_waveform_buckets(
     assert(out_min != nullptr && out_max != nullptr);
     if (duration_samples <= 0 || num_buckets <= 0)
         return;
+    std::unique_lock<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex, std::try_to_lock);
+    if (!ring_lock.owns_lock())
+    {
+        for (int b = 0; b < num_buckets; ++b) { out_min[b] = 0.0f; out_max[b] = 0.0f; }
+        return;
+    }
 
     int64_t current_pos = m_scheduler.absolute_sample_pos();
     const int64_t past_span = static_cast<int64_t>(
@@ -1017,6 +1141,12 @@ void StreamGenProcessor::fill_recent_drums_output_waveform_buckets(
     assert(out_min != nullptr && out_max != nullptr);
     if (duration_samples <= 0 || num_buckets <= 0)
         return;
+    std::unique_lock<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex, std::try_to_lock);
+    if (!ring_lock.owns_lock())
+    {
+        for (int b = 0; b < num_buckets; ++b) { out_min[b] = 0.0f; out_max[b] = 0.0f; }
+        return;
+    }
 
     int64_t current_pos = m_scheduler.absolute_sample_pos();
     const int64_t past_span = static_cast<int64_t>(
@@ -1082,6 +1212,17 @@ void StreamGenProcessor::fill_recent_drums_source_buckets(
            && hold_min != nullptr && hold_max != nullptr);
     if (duration_samples <= 0 || num_buckets <= 0)
         return;
+    std::unique_lock<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex, std::try_to_lock);
+    if (!ring_lock.owns_lock())
+    {
+        for (int b = 0; b < num_buckets; ++b)
+        {
+            warm_min[b] = 0.0f; warm_max[b] = 0.0f;
+            gen_min[b] = 0.0f; gen_max[b] = 0.0f;
+            hold_min[b] = 0.0f; hold_max[b] = 0.0f;
+        }
+        return;
+    }
 
     const bool land_filter = gen_land_jobs != nullptr && !gen_land_jobs->empty();
 

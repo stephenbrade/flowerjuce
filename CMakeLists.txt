@@ -13,6 +13,15 @@ endif()
 # - GitHub releases (via build script)
 project(TapeLooper VERSION 0.0.1)
 
+# Register add_test() targets from subdirectories (e.g. libs/sao_inference parity) with the
+# top-level build so `ctest` from ${CMAKE_BINARY_DIR} lists them. Subprojects still write
+# CTestTestfile.cmake under their binary dirs; include(CTest) ties them to the root driver.
+include(CTest)
+enable_testing()
+
+# JUCE AudioPluginHost pulls LADSPA headers on Linux; skip if you only need apps like StreamGen.
+option(SAO_BUILD_AUDIO_PLUGIN_HOST "Build JUCE AudioPluginHost (requires ladspa dev package on Linux)" ON)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -31,9 +40,10 @@ add_subdirectory(apps)
 # Add tests (skip for iOS builds)
 if(NOT IOS)
     add_subdirectory(tests)
-    
-    # Build AudioPluginHost for testing plugins
-    add_subdirectory(JUCE/extras/AudioPluginHost)
+
+    if(SAO_BUILD_AUDIO_PLUGIN_HOST)
+        add_subdirectory(JUCE/extras/AudioPluginHost)
+    endif()
 endif()
 
 # Add plugins

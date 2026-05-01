@@ -96,13 +96,31 @@ public:
     /// Shared generation status for UI readout.
     GenerationStatus status;
 
+    /// Diffusion RNG seed for Whale jobs (Python ``generate_diffusion_cond_blockar_test`` uses a fixed seed).
+    /// StreamGen CLI sets this from ``--seed``; default 42.
+    std::atomic<uint32_t> whale_inference_seed{42};
+
+    /// Whale block-AR: use a fixed keep ratio (208-of-255 latents) instead of the UI slider.
+    void set_whale_fixed_keep_ratio(float kr);
+    void clear_whale_fixed_keep_ratio();
+    bool whale_keep_ratio_is_fixed() const
+    {
+        return whale_fixed_keep_enabled.load(std::memory_order_relaxed);
+    }
+
 private:
     void enqueue_job(int64_t keep_end_sample);
+
+    float effective_keep_ratio_for_scheduler() const;
+
+    std::atomic<bool> whale_fixed_keep_enabled{false};
+    std::atomic<float> whale_fixed_keep_ratio{0.815f};
 
     ModelConstants m_constants;
     int m_playback_sample_rate = 0;
     std::atomic<int64_t> m_absolute_sample_pos{0};
     int64_t m_last_trigger_sample = 0;
+    bool m_gen_was_enabled = false;
     std::atomic<int64_t> m_next_job_id{0};
 
     /// Quantized enqueue waiting for playhead (audio thread only). -1 = none.

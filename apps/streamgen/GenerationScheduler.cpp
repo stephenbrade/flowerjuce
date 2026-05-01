@@ -31,13 +31,35 @@ void GenerationScheduler::configure(const ModelConstants& constants)
         + " hop_s=" + juce::String(hop_seconds.load(std::memory_order_relaxed), 3));
 }
 
+float GenerationScheduler::effective_keep_ratio_for_scheduler() const
+{
+    if (whale_fixed_keep_enabled.load(std::memory_order_relaxed))
+        return juce::jlimit(
+            0.0f,
+            0.999f,
+            whale_fixed_keep_ratio.load(std::memory_order_relaxed));
+    float kr = keep_ratio.load(std::memory_order_relaxed);
+    return juce::jlimit(0.0f, 0.999f, kr);
+}
+
+void GenerationScheduler::set_whale_fixed_keep_ratio(float kr)
+{
+    kr = juce::jlimit(0.0f, 0.999f, kr);
+    whale_fixed_keep_ratio.store(kr, std::memory_order_relaxed);
+    whale_fixed_keep_enabled.store(true, std::memory_order_relaxed);
+}
+
+void GenerationScheduler::clear_whale_fixed_keep_ratio()
+{
+    whale_fixed_keep_enabled.store(false, std::memory_order_relaxed);
+}
+
 void GenerationScheduler::sync_hop_seconds_to_keep_ratio()
 {
     const int sr = m_constants.sample_rate > 0 ? m_constants.sample_rate : 44100;
     const double window_s =
         static_cast<double>(m_constants.sample_size) / static_cast<double>(sr);
-    float kr = keep_ratio.load(std::memory_order_relaxed);
-    kr = juce::jlimit(0.0f, 0.999f, kr);
+    const float kr = effective_keep_ratio_for_scheduler();
     const double hop_s = window_s * (1.0 - static_cast<double>(kr));
     hop_seconds.store(static_cast<float>(hop_s), std::memory_order_relaxed);
 }
@@ -63,6 +85,7 @@ void GenerationScheduler::reset_session()
 
     m_absolute_sample_pos.store(0, std::memory_order_relaxed);
     m_last_trigger_sample = 0;
+    m_gen_was_enabled = false;
     m_next_job_id.store(0, std::memory_order_relaxed);
     m_pending_keep_end_sample = -1;
     m_pending_snap_bpm = 0.0f;
@@ -124,7 +147,17 @@ void GenerationScheduler::advance(int num_samples)
 
     if (!gen_on)
     {
+        m_gen_was_enabled = false;
         m_pending_keep_end_sample = -1;
+        return;
+    }
+
+    if (!m_gen_was_enabled)
+    {
+        m_last_trigger_sample = new_pos;
+        m_gen_was_enabled = true;
+        streamgen_log("scheduler: generation enabled, snapping last_trigger to pos="
+            + juce::String(static_cast<juce::int64>(new_pos)));
         return;
     }
 
@@ -194,7 +227,7 @@ void GenerationScheduler::advance(int num_samples)
 
 void GenerationScheduler::enqueue_job(int64_t keep_end_sample)
 {
-    float kr = keep_ratio.load(std::memory_order_relaxed);
+    const float kr = effective_keep_ratio_for_scheduler();
     const int rate = effective_playback_rate_hz();
     const bool musical = musical_time_enabled.load(std::memory_order_relaxed);
     float bpm_val = clamp_bpm(bpm.load(std::memory_order_relaxed));
@@ -220,6 +253,7 @@ void GenerationScheduler::enqueue_job(int64_t keep_end_sample)
 
     GenerationJob job;
     job.job_id = m_next_job_id.fetch_add(1, std::memory_order_relaxed);
+    job.enqueue_time = std::chrono::steady_clock::now();
 
     int64_t keep_samples = static_cast<int64_t>(m_constants.sample_size * kr);
     job.keep_end_sample = keep_end_sample;

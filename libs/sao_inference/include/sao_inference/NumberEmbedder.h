@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Float16Onnx.h"
 #include <string>
 #include <vector>
 #include <cmath>
@@ -30,7 +31,8 @@ public:
     ///
     /// Args:
     ///     weights_dir: Directory containing the .npy weight files.
-    explicit NumberEmbedder(const std::string& weights_dir);
+    ///     use_fp16_compute: If true, linear layer uses FP16 weights and matmul (output still float32).
+    explicit NumberEmbedder(const std::string& weights_dir, bool use_fp16_compute = false);
 
     /// Compute the embedding for a raw (unnormalized) float value.
     ///
@@ -51,6 +53,7 @@ private:
 
     /// Apply linear layer: y = weight @ x + bias
     std::vector<float> linear_forward(const std::vector<float>& input) const;
+    std::vector<float> linear_forward_fp16(const std::vector<Ort::Float16_t>& input) const;
 
     float m_min_val;
     float m_max_val;
@@ -60,6 +63,10 @@ private:
     std::vector<float> m_pos_weights;   // (half_dim,)
     std::vector<float> m_linear_weight; // (features, half_dim*2+1)
     std::vector<float> m_linear_bias;   // (features,)
+
+    bool m_use_fp16 = false;
+    std::vector<Ort::Float16_t> m_linear_weight_f16;
+    std::vector<Ort::Float16_t> m_linear_bias_f16;
 };
 
 } // namespace sao

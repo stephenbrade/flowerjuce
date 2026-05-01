@@ -60,7 +60,7 @@ public:
     {
         setContentOwned(new SimulationPanel(processor), true);
         setResizable(true, false);
-        centreWithSize(420, 300);
+        centreWithSize(840, 600);
         setUsingNativeTitleBar(true);
     }
 

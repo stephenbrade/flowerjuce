@@ -71,6 +71,11 @@ ZenonPipelineConfig ZenonPipelineConfig::load(const std::string& manifest_path)
     config.diffusion_objective = j.value("diffusion_objective", "rectified_flow");
     config.vae_scale = j.value("vae_scale", 1.0f);
 
+    config.rms_pass_through_min = j.value("rms_pass_through_min", -40.0f);
+    config.rms_pass_through_max = j.value("rms_pass_through_max", 12.0f);
+    config.cqt_pass_through_min = j.value("cqt_pass_through_min", 0.0f);
+    config.cqt_pass_through_max = j.value("cqt_pass_through_max", 1.0f);
+
     if (j.contains("onnx_files")) {
         auto& onnx = j["onnx_files"];
         auto resolve = [&](const std::string& rel) -> std::string {
@@ -80,10 +85,41 @@ ZenonPipelineConfig ZenonPipelineConfig::load(const std::string& manifest_path)
         config.dit_onnx_path = resolve(onnx.value("dit", "onnx/zenon_dit.onnx"));
         config.vae_encoder_onnx_path = resolve(onnx.value("vae_encoder", "onnx/zenon_vae_encoder.onnx"));
         config.vae_decoder_onnx_path = resolve(onnx.value("vae_decoder", "onnx/zenon_vae_decoder.onnx"));
+        if (onnx.contains("whale_rms_control") && onnx["whale_rms_control"].is_string()) {
+            config.whale_rms_control_onnx_path = resolve(onnx["whale_rms_control"].get<std::string>());
+        }
+        if (onnx.contains("whale_cqt_control") && onnx["whale_cqt_control"].is_string()) {
+            config.whale_cqt_control_onnx_path = resolve(onnx["whale_cqt_control"].get<std::string>());
+        }
+        if (onnx.contains("t5_encoder_fp16") && onnx["t5_encoder_fp16"].is_string()) {
+            config.t5_onnx_fp16_path = resolve(onnx["t5_encoder_fp16"].get<std::string>());
+        }
+        if (onnx.contains("dit_fp16") && onnx["dit_fp16"].is_string()) {
+            config.dit_onnx_fp16_path = resolve(onnx["dit_fp16"].get<std::string>());
+        }
+        if (onnx.contains("vae_encoder_fp16") && onnx["vae_encoder_fp16"].is_string()) {
+            config.vae_encoder_onnx_fp16_path = resolve(onnx["vae_encoder_fp16"].get<std::string>());
+        }
+        if (onnx.contains("vae_decoder_fp16") && onnx["vae_decoder_fp16"].is_string()) {
+            config.vae_decoder_onnx_fp16_path = resolve(onnx["vae_decoder_fp16"].get<std::string>());
+        }
     }
 
     std::string num_embed_dir = j.value("number_embedder_weights_dir", "weights/number_embedder_zenon");
     config.number_embedder_weights_dir = (manifest_dir / num_embed_dir).string();
+
+    if (j.contains("silence_mean") && j["silence_mean"].is_string()) {
+        config.silence_mean_bin_path =
+            (manifest_dir / j["silence_mean"].get<std::string>()).string();
+    }
+    if (j.contains("silence_scale") && j["silence_scale"].is_string()) {
+        config.silence_scale_bin_path =
+            (manifest_dir / j["silence_scale"].get<std::string>()).string();
+    }
+    if (!config.silence_mean_bin_path.empty()) {
+        std::filesystem::path mean_p(config.silence_mean_bin_path);
+        config.silence_stats_json_path = (mean_p.parent_path() / "silence_stats.json").string();
+    }
 
     config.mlx_vae_weights_path = (manifest_dir / "mlx" / "oobleck_vae.safetensors").string();
     config.mlx_vae_config_path = (manifest_dir / "mlx" / "vae_config.json").string();

@@ -54,11 +54,32 @@ struct ZenonTimingReport {
     double model_load_ms = 0.0;
     double vae_encode_ms = 0.0;
     double t5_encode_ms = 0.0;
+    /// Seconds / number embed only (``conditioning_ms`` == this + ``conditioning_assemble_ms``).
+    double conditioning_number_embed_ms = 0.0;
+    /// ``assemble_inpaint_conditioning*`` only (Whale: summed over AR blocks).
+    double conditioning_assemble_ms = 0.0;
+    /// Kept in sync with ``conditioning_number_embed_ms`` + ``conditioning_assemble_ms`` after ``generate()``.
     double conditioning_ms = 0.0;
     double sampling_total_ms = 0.0;
     std::vector<double> sampling_step_ms;
     double vae_decode_ms = 0.0;
     double total_ms = 0.0;
+
+    /// --- Verbose ``generate()`` interior (used to shrink ``Gap`` in StreamGen) ---
+    /// Whale: RMS/CQT (or npy) + optional full-tensor dumps before T5.
+    double pipeline_control_prep_ms = 0.0;
+    /// Whale: subset of control prep — RMS tensor from ref audio / npy / overrides (excludes dumps). Zenon: 0.
+    double pipeline_whale_rms_build_ms = 0.0;
+    /// Whale: subset of control prep — CQT tensor from ref / npy / native / overrides. Zenon: 0.
+    double pipeline_whale_cqt_build_ms = 0.0;
+    /// Whale: inpaint mask + ``inpaint_input`` carry/silence init after T5. Zenon: keep mask + masked latent mul.
+    double pipeline_inpaint_bootstrap_ms = 0.0;
+    /// Whale: per-block slice controls, RNG noise, AR tail copy + slide (excludes assemble + Euler).
+    double pipeline_block_bookkeep_ms = 0.0;
+    /// Whale: concat AR block tails + trim before VAE decode.
+    double pipeline_latent_pack_ms = 0.0;
+    /// Zenon: RNG noise + noise stats after conditioning (Whale: 0).
+    double pipeline_zenon_noise_ms = 0.0;
 };
 
 /// Full streamgen inpainting pipeline: two audio inputs -> stereo audio output.

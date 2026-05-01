@@ -41,3 +41,6 @@ third_party/*.tgz
 tests/output/
 tests/plots/
 tests/report/
+
+# StreamGen FileLogger (see Main.cpp ``resolve_streamgen_log_file``); override path with STREAMGEN_LOG_FILE
+logs/

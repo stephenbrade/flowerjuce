@@ -1,11 +1,35 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <iostream>
+#include <string>
+#include <string_view>
 
 #include <juce_core/juce_core.h>
 
 namespace streamgen {
+
+/// ``const char*`` / narrow literals for ``juce::String(const char*)`` use ASCII-only construction and
+/// assert on UTF-8 bytes >127 (e.g. ORT ``e.what()`` paths). Prefer this for exception text and unknown C strings.
+inline juce::String juceStringFromUtf8CharPtr(const char* utf8)
+{
+    if (utf8 == nullptr)
+        return {};
+    return juce::String::fromUTF8(utf8);
+}
+
+inline juce::String juceStringFromUtf8View(std::string_view sv)
+{
+    if (sv.empty())
+        return {};
+    return juce::String::fromUTF8(sv.data(), static_cast<int>(sv.size()));
+}
+
+inline juce::String juceStringFromUtf8View(const std::string& s)
+{
+    return juceStringFromUtf8View(std::string_view(s));
+}
 
 /// Writes to stderr so logs appear in Terminal and Release builds (unlike DBG()).
 inline std::atomic<bool> g_streamgen_stderr_trace{true};

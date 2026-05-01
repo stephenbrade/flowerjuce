@@ -17,7 +17,8 @@ void GenerationStatusComponent::update(
     const juce::String& source_label,
     const juce::String& last_land_timeline,
     bool drums_hold,
-    const juce::String& inference_phase)
+    const juce::String& inference_phase,
+    const juce::String& last_worker_error)
 {
     m_queue_depth = queue_depth;
     m_generation_count = generation_count;
@@ -28,6 +29,7 @@ void GenerationStatusComponent::update(
     m_last_land_timeline = last_land_timeline;
     m_drums_hold = drums_hold;
     m_inference_phase = inference_phase;
+    m_last_worker_error = last_worker_error;
     repaint();
 }
 
@@ -60,12 +62,12 @@ void GenerationStatusComponent::paint(juce::Graphics& g)
     const int w = bounds.getWidth();
 
     g.setColour(terminal);
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.0f, juce::Font::plain)));
-    g.drawText("STATUS", 4, 2, w - 8, 14, juce::Justification::centredLeft);
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 22.0f, juce::Font::plain)));
+    g.drawText("STATUS", 4, 4, w - 16, 28, juce::Justification::centredLeft);
 
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain)));
-    int y = 20;
-    const int row_height = 14;
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::plain)));
+    int y = 40;
+    const int row_height = 28;
 
     auto draw_row = [&](const juce::String& label, const juce::String& value, juce::Colour value_colour)
     {
@@ -73,7 +75,7 @@ void GenerationStatusComponent::paint(juce::Graphics& g)
         g.drawText(label, 4, y, w / 2, row_height, juce::Justification::centredLeft);
         g.setColour(value_colour);
         g.drawText(value, w / 2, y, w / 2 - 4, row_height, juce::Justification::centredRight);
-        y += row_height + 1;
+        y += row_height + 2;
     };
 
     const juce::Colour busy_colour = m_worker_busy ? busy_on : idle_grey;
@@ -98,11 +100,32 @@ void GenerationStatusComponent::paint(juce::Graphics& g)
     if (m_last_land_timeline.isNotEmpty())
         draw_row("Land @:", m_last_land_timeline, land_m);
 
-    y += 4;
+    if (m_last_worker_error.isNotEmpty())
+    {
+        g.setColour(juce::Colour(0xffff6644));
+        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::plain)));
+        const int err_lines = 3;
+        const int err_h = 20 * err_lines;
+        g.drawText("Last error:", 4, y, w - 8, 18, juce::Justification::centredLeft);
+        y += 20;
+        g.drawFittedText(
+            m_last_worker_error,
+            4,
+            y,
+            w - 8,
+            err_h,
+            juce::Justification::topLeft,
+            err_lines,
+            0.75f);
+        y += err_h + 4;
+    }
+
+    y += 8;
     g.setColour(dim);
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::plain)));
     g.drawText("Source:", 4, y, w / 3, row_height, juce::Justification::centredLeft);
     g.setColour(busy_on);
-    g.drawText(m_source_label, 4, y + row_height, w - 8, row_height,
+    g.drawText(m_source_label, 4, y + row_height, w - 16, row_height,
                juce::Justification::centredLeft);
 }
 

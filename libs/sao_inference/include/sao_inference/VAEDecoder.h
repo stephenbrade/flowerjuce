@@ -37,6 +37,8 @@ public:
 private:
     OnnxModel m_model;
     float m_scale;
+    bool m_in_fp16 = false;
+    bool m_out_fp16 = false;
 };
 
 } // namespace sao

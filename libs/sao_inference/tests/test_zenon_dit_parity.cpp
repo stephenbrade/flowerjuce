@@ -66,7 +66,8 @@ int main()
 
     auto result = dit.forward(
         ref_x, ref_t, ref_cross, ref_global,
-        input_add, batch_size, seq_len, latent_channels, latent_length, cond_dim
+        input_add, batch_size, seq_len, latent_channels, latent_length, cond_dim,
+        nullptr
     );
 
     assert(result.size() == ref_output.size());

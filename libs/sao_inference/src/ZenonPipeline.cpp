@@ -155,20 +155,21 @@ std::vector<float> ZenonPipeline::generate(
 
     m_timing.vae_encode_ms = elapsed_ms(t0);
 
-    // ---- Step 3: Build inpaint mask ----
+    // ---- Step 3-4: Build inpaint mask + masked input ----
+    t0 = Clock::now();
     int keep_frames = static_cast<int>(T * keep_ratio);
     std::vector<float> inpaint_mask(T, 0.0f);
     for (int i = 0; i < keep_frames; ++i) {
         inpaint_mask[i] = 1.0f;
     }
 
-    // ---- Step 4: Build inpaint_masked_input ----
     std::vector<float> inpaint_masked_input(latent_size);
     for (int c = 0; c < C; ++c) {
         for (int t_idx = 0; t_idx < T; ++t_idx) {
             inpaint_masked_input[c * T + t_idx] = input_latent[c * T + t_idx] * inpaint_mask[t_idx];
         }
     }
+    m_timing.pipeline_inpaint_bootstrap_ms = elapsed_ms(t0);
 
     // ---- Step 5: T5 encode (or use caller-supplied masked embeddings) ----
     const std::vector<float>* t5_masked_ptr = nullptr;
@@ -193,16 +194,20 @@ std::vector<float> ZenonPipeline::generate(
     // ---- Step 6-7: Number embedding + conditioning assembly ----
     t0 = Clock::now();
     auto seconds_embed = m_number_embedder->embed(seconds_total);
+    m_timing.conditioning_number_embed_ms = elapsed_ms(t0);
 
+    t0 = Clock::now();
     auto conditioning = assemble_inpaint_conditioning(
         *t5_masked_ptr, T5_SEQ_LEN,
         seconds_embed, cond_dim,
         streamgen_latent, inpaint_mask, inpaint_masked_input,
         m_config.input_add_keys, C, T
     );
-    m_timing.conditioning_ms = elapsed_ms(t0);
+    m_timing.conditioning_assemble_ms = elapsed_ms(t0);
+    m_timing.conditioning_ms = m_timing.conditioning_number_embed_ms + m_timing.conditioning_assemble_ms;
 
     // ---- Step 8: Noise ----
+    t0 = Clock::now();
     std::vector<float> noise;
     if (!external_noise.empty()) {
         assert(static_cast<int>(external_noise.size()) == latent_size);
@@ -221,6 +226,7 @@ std::vector<float> ZenonPipeline::generate(
     }
 
     compute_mean_std(noise, m_diagnostics.noise);
+    m_timing.pipeline_zenon_noise_ms = elapsed_ms(t0);
 
     // ---- Step 9: Sample ----
     m_timing.sampling_step_ms.clear();
@@ -285,7 +291,11 @@ std::vector<float> ZenonPipeline::generate(
         std::cout << "[ZenonPipeline] Timing breakdown:" << std::endl;
         std::cout << "  VAE encode:   " << m_timing.vae_encode_ms << " ms" << std::endl;
         std::cout << "  T5 encode:    " << m_timing.t5_encode_ms << " ms" << std::endl;
-        std::cout << "  Conditioning: " << m_timing.conditioning_ms << " ms" << std::endl;
+        std::cout << "  Conditioning: " << m_timing.conditioning_ms << " ms (embed "
+                  << m_timing.conditioning_number_embed_ms << " + assemble " << m_timing.conditioning_assemble_ms
+                  << ")" << std::endl;
+        std::cout << "  Pipe·mask:    " << m_timing.pipeline_inpaint_bootstrap_ms << " ms" << std::endl;
+        std::cout << "  Pipe·noise:   " << m_timing.pipeline_zenon_noise_ms << " ms" << std::endl;
         std::cout << "  Sampling:     " << m_timing.sampling_total_ms << " ms (" << steps << " steps)" << std::endl;
         for (int i = 0; i < static_cast<int>(m_timing.sampling_step_ms.size()); ++i)
             std::cout << "    Step " << i << ": " << m_timing.sampling_step_ms[i] << " ms" << std::endl;

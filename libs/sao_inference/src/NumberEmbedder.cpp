@@ -29,7 +29,8 @@ static int parse_json_int(const std::string& json, const std::string& key)
     return std::stoi(json.substr(pos + 1));
 }
 
-NumberEmbedder::NumberEmbedder(const std::string& weights_dir)
+NumberEmbedder::NumberEmbedder(const std::string& weights_dir, bool use_fp16_compute)
+    : m_use_fp16(use_fp16_compute)
 {
     std::ifstream config_file(weights_dir + "/config.json");
     assert(config_file.is_open());
@@ -66,6 +67,14 @@ NumberEmbedder::NumberEmbedder(const std::string& weights_dir)
     assert(bias_data.shape.size() == 1);
     assert(static_cast<int>(bias_data.shape[0]) == m_features);
     m_linear_bias.assign(bias_data.data<float>(), bias_data.data<float>() + m_features);
+
+    if (m_use_fp16) {
+        m_linear_weight_f16.resize(m_linear_weight.size());
+        float_buffer_to_float16(m_linear_weight.data(), m_linear_weight_f16.data(), m_linear_weight.size());
+        m_linear_bias_f16.resize(m_linear_bias.size());
+        float_buffer_to_float16(m_linear_bias.data(), m_linear_bias_f16.data(), m_linear_bias.size());
+        std::cout << "[sao::NumberEmbedder] FP16 linear weights (cast from fp32 at load)" << std::endl;
+    }
 }
 
 std::vector<float> NumberEmbedder::learned_positional_embedding(float x) const
@@ -99,12 +108,33 @@ std::vector<float> NumberEmbedder::linear_forward(const std::vector<float>& inpu
     return output;
 }
 
+std::vector<float> NumberEmbedder::linear_forward_fp16(const std::vector<Ort::Float16_t>& input) const
+{
+    int in_size = static_cast<int>(input.size());
+    assert(in_size == m_half_dim * 2 + 1);
+
+    std::vector<float> output(static_cast<size_t>(m_features));
+    for (int i = 0; i < m_features; ++i) {
+        float sum = static_cast<float>(m_linear_bias_f16[static_cast<size_t>(i)]);
+        for (int j = 0; j < in_size; ++j) {
+            sum += static_cast<float>(m_linear_weight_f16[static_cast<size_t>(i * in_size + j)])
+                * static_cast<float>(input[static_cast<size_t>(j)]);
+        }
+        output[static_cast<size_t>(i)] = sum;
+    }
+    return output;
+}
+
 std::vector<float> NumberEmbedder::embed(float value) const
 {
     float clamped = std::max(m_min_val, std::min(m_max_val, value));
     float normalized = (clamped - m_min_val) / (m_max_val - m_min_val);
     auto pos_embed = learned_positional_embedding(normalized);
-    return linear_forward(pos_embed);
+    if (!m_use_fp16)
+        return linear_forward(pos_embed);
+    std::vector<Ort::Float16_t> pos_f16(pos_embed.size());
+    float_buffer_to_float16(pos_embed.data(), pos_f16.data(), pos_embed.size());
+    return linear_forward_fp16(pos_f16);
 }
 
 } // namespace sao

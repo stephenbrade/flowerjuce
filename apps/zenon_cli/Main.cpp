@@ -65,6 +65,15 @@ static void write_timing_json(const std::string& path, const sao::ZenonTimingRep
     out << "  \"vae_encode_ms\": " << t.vae_encode_ms << ",\n";
     out << "  \"t5_encode_ms\": " << t.t5_encode_ms << ",\n";
     out << "  \"conditioning_ms\": " << t.conditioning_ms << ",\n";
+    out << "  \"conditioning_number_embed_ms\": " << t.conditioning_number_embed_ms << ",\n";
+    out << "  \"conditioning_assemble_ms\": " << t.conditioning_assemble_ms << ",\n";
+    out << "  \"pipeline_control_prep_ms\": " << t.pipeline_control_prep_ms << ",\n";
+    out << "  \"pipeline_whale_rms_build_ms\": " << t.pipeline_whale_rms_build_ms << ",\n";
+    out << "  \"pipeline_whale_cqt_build_ms\": " << t.pipeline_whale_cqt_build_ms << ",\n";
+    out << "  \"pipeline_inpaint_bootstrap_ms\": " << t.pipeline_inpaint_bootstrap_ms << ",\n";
+    out << "  \"pipeline_block_bookkeep_ms\": " << t.pipeline_block_bookkeep_ms << ",\n";
+    out << "  \"pipeline_latent_pack_ms\": " << t.pipeline_latent_pack_ms << ",\n";
+    out << "  \"pipeline_zenon_noise_ms\": " << t.pipeline_zenon_noise_ms << ",\n";
     out << "  \"sampling_total_ms\": " << t.sampling_total_ms << ",\n";
     out << "  \"sampling_steps\": [";
     for (size_t i = 0; i < t.sampling_step_ms.size(); ++i) {

@@ -11,6 +11,7 @@ juce_add_gui_app(StreamGenApp
 
 target_sources(StreamGenApp PRIVATE
     ../layercake/core/LayerCakeLookAndFeel.cpp
+    StreamGenLookAndFeel.cpp
     Main.cpp
     StreamGenDebugLog.h
     StreamGenProcessor.h
@@ -40,14 +41,21 @@ target_sources(StreamGenApp PRIVATE
     MixerComponent.cpp
     SimulationWindow.h
     SimulationWindow.cpp
+    WhaleControlsInspectComponent.h
+    WhaleControlsInspectComponent.cpp
 )
 
 target_include_directories(StreamGenApp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../layercake/core
 )
 
+target_include_directories(StreamGenApp PRIVATE
+    ${SAO_CNPY_SOURCE_DIR}
+)
+
 target_link_libraries(StreamGenApp PRIVATE
     sao_inference
+    cnpy-static
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats

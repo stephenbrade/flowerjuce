@@ -24,10 +24,11 @@ public:
     ///     last_land_timeline: Optional one-line summary of where/when the last gen landed on the timeline.
     ///     drums_hold: True when drums output is playing last-gen loop hold (waiting for new ring audio).
     ///     inference_phase: Coarse pipeline phase label (e.g. [idle], [enc], [dit-3], [dec]).
+    ///     last_worker_error: ONNX/inference failure text from the worker; empty when none.
     void update(int queue_depth, int64_t generation_count, double last_latency_ms,
                 int64_t last_job_id, bool worker_busy, const juce::String& source_label,
                 const juce::String& last_land_timeline, bool drums_hold,
-                const juce::String& inference_phase);
+                const juce::String& inference_phase, const juce::String& last_worker_error);
 
     void paint(juce::Graphics& g) override;
 
@@ -41,6 +42,7 @@ private:
     juce::String m_last_land_timeline;
     bool m_drums_hold = false;
     juce::String m_inference_phase = "[idle]";
+    juce::String m_last_worker_error;
 };
 
 } // namespace streamgen

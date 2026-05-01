@@ -1,4 +1,5 @@
 #include "sao_inference/T5Encoder.h"
+#include "sao_inference/Float16Onnx.h"
 #include <cassert>
 #include <iostream>
 
@@ -7,6 +8,8 @@ namespace sao {
 T5Encoder::T5Encoder(const std::string& onnx_path, bool use_cuda, bool use_coreml)
     : m_model(onnx_path, use_cuda, use_coreml)
 {
+    if (m_model.output_count() > 0)
+        m_out_fp16 = (m_model.output_element_type(0) == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
 }
 
 std::vector<float> T5Encoder::encode(
@@ -47,8 +50,14 @@ std::vector<float> T5Encoder::encode(
     size_t total = 1;
     for (auto d : out_shape) total *= d;
 
-    const float* data = out.GetTensorData<float>();
-    return std::vector<float>(data, data + total);
+    if (!m_out_fp16) {
+        const float* data = out.GetTensorData<float>();
+        return std::vector<float>(data, data + total);
+    }
+    const Ort::Float16_t* data = out.GetTensorData<Ort::Float16_t>();
+    std::vector<float> result(total);
+    float16_buffer_to_float(data, result.data(), total);
+    return result;
 }
 
 } // namespace sao

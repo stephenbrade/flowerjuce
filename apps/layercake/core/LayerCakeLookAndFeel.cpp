@@ -116,6 +116,12 @@ juce::Font LayerCakeLookAndFeel::getPopupMenuFont()
 
 juce::Typeface::Ptr LayerCakeLookAndFeel::getTypefaceForFont(const juce::Font& font)
 {
+   #if JUCE_LINUX
+    // On Linux, rely on JUCE's default font selection. Forcing a custom system
+    // typeface here can result in a nullptr on some distros, which leads to
+    // invisible text even though fonts are installed correctly.
+    return juce::Font::getDefaultTypefaceForFont(font);
+   #else
     // Match Font::Native::getDefaultPlatformTypefaceForFont: do not pass the "<Regular>" style
     // placeholder through to CoreText / HarfBuzz unchanged — that breaks shaping and can trigger
     // repeated jasserts in String (ASCII) paths elsewhere (e.g. TextEditor while the UI timer repaints).
@@ -125,8 +131,9 @@ juce::Typeface::Ptr LayerCakeLookAndFeel::getTypefaceForFont(const juce::Font& f
         mono.setTypefaceStyle("Regular");
     juce::Typeface::Ptr face = juce::Typeface::createSystemTypefaceFor(mono);
     if (face == nullptr)
-        return nullptr;
+        return juce::Font::getDefaultTypefaceForFont(font);
     return face;
+   #endif
 }
 
 void LayerCakeLookAndFeel::drawButtonBackground(juce::Graphics& g,

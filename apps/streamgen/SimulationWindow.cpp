@@ -62,7 +62,7 @@ SimulationPanel::SimulationPanel(StreamGenProcessor& processor)
 
     m_speed_slider.setRange(0.25, 4.0, 0.25);
     m_speed_slider.setValue(1.0);
-    m_speed_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 40, 20);
+    m_speed_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 80, 40);
     m_speed_slider.onValueChange = [this]()
     {
         m_processor.simulation_speed.store(
@@ -78,7 +78,7 @@ SimulationPanel::SimulationPanel(StreamGenProcessor& processor)
 
     m_position_label.setText("00:00.000 / 00:00.000", juce::dontSendNotification);
     m_position_label.setFont(
-        juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain)));
+        juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 24.0f, juce::Font::plain)));
     addAndMakeVisible(m_position_label);
 
     m_position_slider.setRange(0.0, 1.0, 0.001);
@@ -91,7 +91,7 @@ SimulationPanel::SimulationPanel(StreamGenProcessor& processor)
     };
     addAndMakeVisible(m_position_slider);
 
-    setSize(420, 300);
+    setSize(840, 600);
     startTimerHz(15);
     update_transport_state();
 }
@@ -103,14 +103,14 @@ SimulationPanel::~SimulationPanel()
 
 void SimulationPanel::resized()
 {
-    auto bounds = getLocalBounds().reduced(8);
+    auto bounds = getLocalBounds().reduced(16);
 
-    const int row_height = 26;
-    const int spacing = 4;
-    const int button_width = 60;
+    const int row_height = 52;
+    const int spacing = 8;
+    const int button_width = 120;
 
     auto row = bounds.removeFromTop(row_height);
-    m_load_button.setBounds(row.removeFromLeft(100));
+    m_load_button.setBounds(row.removeFromLeft(200));
     row.removeFromLeft(spacing);
     m_file_label.setBounds(row);
     bounds.removeFromTop(spacing);
@@ -122,18 +122,18 @@ void SimulationPanel::resized()
     row.removeFromLeft(spacing);
     m_stop_button.setBounds(row.removeFromLeft(button_width));
     row.removeFromLeft(spacing * 2);
-    m_loop_toggle.setBounds(row.removeFromLeft(70));
+    m_loop_toggle.setBounds(row.removeFromLeft(140));
     row.removeFromLeft(spacing);
-    m_snap_bar_toggle.setBounds(row.removeFromLeft(170));
+    m_snap_bar_toggle.setBounds(row.removeFromLeft(340));
     bounds.removeFromTop(spacing);
 
     row = bounds.removeFromTop(row_height);
-    m_position_label.setBounds(row.removeFromRight(220));
+    m_position_label.setBounds(row.removeFromRight(440));
     m_position_slider.setBounds(row);
     bounds.removeFromTop(spacing);
 
     row = bounds.removeFromTop(row_height);
-    m_speed_label.setBounds(row.removeFromLeft(50));
+    m_speed_label.setBounds(row.removeFromLeft(100));
     m_speed_slider.setBounds(row);
 }
 
