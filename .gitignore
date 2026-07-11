@@ -1,6 +1,10 @@
 build/
+build-asan/
 build_mlx/
 cmake-build-*/
+
+# Training checkpoints (multi-GB; fetched out-of-band — see ../MODELS.md)
+*.ckpt
 *.xcodeproj/
 *.xcworkspace/
 .vscode/

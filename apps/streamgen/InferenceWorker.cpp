@@ -4,6 +4,8 @@
 #include "GenerationTimelineStore.h"
 
 #include <sao_inference/DebugWhaleEnv.h>
+#include <sao_inference/MedianFilter.h>
+#include <sao_inference/MidiCqtAugment.h>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
@@ -38,6 +40,24 @@ double steady_delta_ms(
     std::chrono::steady_clock::time_point b)
 {
     return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+/// Same clamp + linear map as pass-through conditioning in ``SaosSelfForcingPipeline`` and
+/// ``assemble_inpaint_conditioning_whale`` (DiT / inpaint sees values in [0, 1]).
+std::vector<float> pass_through_normalize_copy(
+    const std::vector<float>& src,
+    float min_val,
+    float max_val)
+{
+    const float denom = std::max(max_val - min_val, 1e-8f);
+    std::vector<float> out;
+    out.reserve(src.size());
+    for (float v : src)
+    {
+        const float clamped = std::min(std::max(v, min_val), max_val);
+        out.push_back((clamped - min_val) / denom);
+    }
+    return out;
 }
 
 double pipeline_bucket_residual(const sao::ZenonTimingReport& wt)
@@ -452,13 +472,148 @@ bool InferenceWorker::load_pipeline(
 
     m_whale_pipeline.reset();
     m_whale_live_controls.reset();
+    m_saos_pipeline.reset();
+    m_enc_dec_pipeline.reset();
     m_whale_mode = false;
+    m_saos_mode = false;
+    m_enc_dec_mode = false;
     m_whale_inpaint_carry.clear();
+    m_saos_blocks_generated = 0;
 
     m_config = sao::ZenonPipelineConfig::load(manifest_path);
     m_config.use_cuda = use_cuda;
     m_config.use_coreml = use_coreml;
     m_config.use_mlx_vae = use_mlx_vae;
+
+    // Detect enc-dec block-AR by presence of enc_dec_context_latents (set from "enc_dec" JSON key)
+    const bool is_enc_dec = m_config.enc_dec_context_latents > 0;
+
+    // Detect SAOS self-forcing by presence of block_size in config (set from "self_forcing" JSON key)
+    const bool is_saos = m_config.block_size > 0;
+
+    if (is_saos)
+    {
+        m_saos_pipeline = std::make_unique<sao::SaosSelfForcingPipeline>(m_config);
+        m_saos_pipeline->set_verbose(m_pipeline_verbose);
+        m_saos_mode = true;
+
+        std::string native_cqt_bases;
+        {
+            juce::File manifest_file(juceStringFromUtf8View(manifest_path));
+            juce::File manifest_dir = manifest_file.getParentDirectory();
+            juce::File bases_file = manifest_dir.getChildFile("whale_librosa_cqt_bases.npz");
+            if (!bases_file.existsAsFile())
+            {
+                juce::File whale_sibling = manifest_dir.getParentDirectory().getChildFile("whale")
+                    .getChildFile("whale_librosa_cqt_bases.npz");
+                if (whale_sibling.existsAsFile())
+                    bases_file = whale_sibling;
+            }
+            if (bases_file.existsAsFile())
+                native_cqt_bases = bases_file.getFullPathName().toStdString();
+            else
+                streamgen_log("SAOS StreamGen: whale_librosa_cqt_bases.npz not found next to manifest or in sibling whale/ dir; CQT will use Kiss CPU fallback");
+        }
+        m_whale_live_controls = std::make_unique<sao::WhaleLiveControls>(
+            sao::WhaleControlsOnnxModels(
+                m_config.whale_rms_control_onnx_path,
+                m_config.whale_cqt_control_onnx_path,
+                use_cuda),
+            native_cqt_bases);
+        streamgen_log("SAOS StreamGen: live controls enabled (reusing WhaleLiveControls).");
+
+        std::string t5_dir = m_config.t5_onnx_path;
+        auto last_slash = t5_dir.rfind('/');
+        std::string tokenizer_dir = (last_slash != std::string::npos) ? t5_dir.substr(0, last_slash) : ".";
+        std::string sp_path = tokenizer_dir + "/t5_tokenizer.model";
+        m_tokenizer = std::make_unique<sao::Tokenizer>(sp_path, 64);
+
+        ModelConstants constants;
+        constants.sample_rate = m_config.sample_rate;
+        constants.sample_size = m_config.sample_size;
+        constants.latent_dim = m_config.latent_dim;
+        constants.latent_length = m_config.latent_length;
+        constants.downsampling_ratio = m_config.downsampling_ratio;
+        constants.saos_block_size = m_config.block_size;
+        m_processor.configure(constants);
+        m_processor.apply_saos_live_scheduler_defaults();
+
+        m_have_t5_cache = false;
+        m_cached_t5_masked.clear();
+        m_t5_cache_ids.clear();
+        m_t5_cache_mask.clear();
+
+        DBG("InferenceWorker: SAOS self-forcing pipeline loaded"
+            " (block_size=" + juce::String(m_config.block_size)
+            + ", context_size=" + juce::String(m_config.context_size)
+            + ", cuda=" + juce::String(use_cuda ? "yes" : "no") + ")");
+        streamgen_log("InferenceWorker::load_pipeline OK SAOS self-forcing"
+            " block=" + juce::String(m_config.block_size)
+            + " ctx=" + juce::String(m_config.context_size)
+            + " latent_length=" + juce::String(m_config.latent_length)
+            + " steps=" + juce::String(m_config.num_pingpong_steps));
+        return true;
+    }
+
+    if (is_enc_dec)
+    {
+        const bool enc_dec_fp16 = []() {
+            const char* e = std::getenv("SAO_ENC_DEC_FP16_MODELS");
+            return e != nullptr && e[0] == '1' && e[1] == '\0';
+        }();
+        m_enc_dec_pipeline = std::make_unique<sao::EncDecPipeline>(m_config, enc_dec_fp16);
+        m_enc_dec_pipeline->set_verbose(m_pipeline_verbose);
+        m_enc_dec_mode = true;
+
+        std::string native_cqt_bases;
+        {
+            juce::File manifest_file(juceStringFromUtf8View(manifest_path));
+            juce::File manifest_dir = manifest_file.getParentDirectory();
+            juce::File bases_file = manifest_dir.getChildFile("whale_librosa_cqt_bases.npz");
+            if (!bases_file.existsAsFile())
+            {
+                juce::File whale_sibling = manifest_dir.getParentDirectory().getChildFile("whale")
+                    .getChildFile("whale_librosa_cqt_bases.npz");
+                if (whale_sibling.existsAsFile())
+                    bases_file = whale_sibling;
+            }
+            if (bases_file.existsAsFile())
+                native_cqt_bases = bases_file.getFullPathName().toStdString();
+        }
+        m_whale_live_controls = std::make_unique<sao::WhaleLiveControls>(
+            sao::WhaleControlsOnnxModels(
+                m_config.whale_rms_control_onnx_path,
+                m_config.whale_cqt_control_onnx_path,
+                use_cuda),
+            native_cqt_bases);
+
+        std::string t5_dir = m_config.t5_onnx_path;
+        auto last_slash = t5_dir.rfind('/');
+        std::string tokenizer_dir = (last_slash != std::string::npos) ? t5_dir.substr(0, last_slash) : ".";
+        std::string sp_path = tokenizer_dir + "/t5_tokenizer.model";
+        m_tokenizer = std::make_unique<sao::Tokenizer>(sp_path, 64);
+
+        const int block_latent = m_enc_dec_pipeline->block_latents();
+        ModelConstants constants;
+        constants.sample_rate = m_config.sample_rate;
+        constants.sample_size = m_config.sample_size;
+        constants.latent_dim = m_config.latent_dim;
+        constants.latent_length = m_config.latent_length;
+        constants.downsampling_ratio = m_config.downsampling_ratio;
+        constants.saos_block_size = block_latent;
+        m_processor.configure(constants);
+
+        m_have_t5_cache = false;
+        m_cached_t5_masked.clear();
+        m_t5_cache_ids.clear();
+        m_t5_cache_mask.clear();
+
+        streamgen_log("InferenceWorker::load_pipeline OK enc-dec"
+            " block=" + juce::String(block_latent)
+            + " ctx=" + juce::String(m_enc_dec_pipeline->context_latents())
+            + " latent_length=" + juce::String(m_config.latent_length));
+        return true;
+    }
 
     m_pipeline = std::make_unique<sao::ZenonPipeline>(m_config);
 
@@ -552,11 +707,16 @@ void InferenceWorker::set_pipeline_verbose(bool verbose)
         m_pipeline->set_verbose(verbose);
     if (m_whale_pipeline != nullptr)
         m_whale_pipeline->set_verbose(verbose);
+    if (m_saos_pipeline != nullptr)
+        m_saos_pipeline->set_verbose(verbose);
+    if (m_enc_dec_pipeline != nullptr)
+        m_enc_dec_pipeline->set_verbose(verbose);
 }
 
 void InferenceWorker::clear_whale_block_ar_carry_state()
 {
     m_whale_inpaint_carry.clear();
+    m_saos_blocks_generated = 0;
 }
 
 namespace {
@@ -805,7 +965,9 @@ void InferenceWorker::process_whale_job(const GenerationJob& job)
     sao::WhaleLiveControls::Diagnostics controls_diag{};
     if (m_whale_live_controls != nullptr)
     {
-        m_whale_live_controls->compute(live_mono_window, m_config, live_rms, live_cqt, &controls_diag);
+        sao::ZenonPipelineConfig live_cfg = m_config;
+        live_cfg.cqt_top_k = job.midi_cqt_augment ? 2 : job.cqt_top_k;
+        m_whale_live_controls->compute(live_mono_window, live_cfg, live_rms, live_cqt, &controls_diag);
     }
     else
     {
@@ -834,7 +996,15 @@ void InferenceWorker::process_whale_job(const GenerationJob& job)
             + " cqt_src=" + juce::String(cqt_src)
             + " rms_ms=" + juce::String(controls_diag.rms_compute_ms, 2)
             + " cqt_ms=" + juce::String(controls_diag.cqt_compute_ms, 2)
-            + " samples=" + juce::String(controls_diag.input_samples));
+            + " samples=" + juce::String(controls_diag.input_samples)
+            + " midi_cqt=" + juce::String(job.midi_cqt_augment ? "on" : "off"));
+    }
+
+    if (job.midi_cqt_augment)
+    {
+        std::array<bool, 128> held{};
+        m_processor.midi_note_state().snapshot(held);
+        sao::augment_cqt_with_midi(live_cqt, held, m_config.latent_length, 8);
     }
 
     const int ds = m_config.downsampling_ratio;
@@ -871,6 +1041,24 @@ void InferenceWorker::process_whale_job(const GenerationJob& job)
         } catch (const std::exception& e) {
             streamgen_log("Tensor dump: live_mono_window save failed: " + juceStringFromUtf8CharPtr(e.what()));
         }
+    }
+
+    // --- Apply median filter to RMS/CQT controls (matches Python eval PassThroughConditioner) ---
+    sao::median_filter_1d(live_rms, m_config.latent_length, 1, job.median_filter_size);
+    sao::median_filter_1d(live_cqt, m_config.latent_length, 128, job.median_filter_size);
+
+    // --- Detect RMS clipping (frames that would normalize to 0.0 or 1.0) ---
+    {
+        constexpr float eps = 1e-6f;
+        int clip_count = 0;
+        for (int t = 0; t < m_config.latent_length; ++t)
+        {
+            const float v = live_rms[static_cast<size_t>(t)];
+            if (v <= m_config.rms_pass_through_min + eps ||
+                v >= m_config.rms_pass_through_max - eps)
+                ++clip_count;
+        }
+        rms_clipping_frame_count.store(clip_count, std::memory_order_relaxed);
     }
 
     const auto t_gen_begin = std::chrono::steady_clock::now();
@@ -968,12 +1156,19 @@ void InferenceWorker::process_whale_job(const GenerationJob& job)
         if (m_controls_inspect_enabled.load(std::memory_order_relaxed))
         {
             m_last_whale_controls.job_id = job.job_id;
-            m_last_whale_controls.rms = live_rms;
-            m_last_whale_controls.cqt = live_cqt;
+            m_last_whale_controls.rms = pass_through_normalize_copy(
+                live_rms, m_config.rms_pass_through_min, m_config.rms_pass_through_max);
+            m_last_whale_controls.cqt = pass_through_normalize_copy(
+                live_cqt, m_config.cqt_pass_through_min, m_config.cqt_pass_through_max);
             m_last_whale_controls.used_rms_onnx = controls_diag.used_rms_onnx;
             m_last_whale_controls.used_cqt_onnx = controls_diag.used_cqt_onnx;
             m_last_whale_controls.rms_compute_ms = controls_diag.rms_compute_ms;
             m_last_whale_controls.cqt_compute_ms = controls_diag.cqt_compute_ms;
+            m_last_whale_controls.midi_cqt_augment = job.midi_cqt_augment;
+            if (job.midi_cqt_augment)
+                m_processor.midi_note_state().snapshot(m_last_whale_controls.midi_held_notes);
+            else
+                m_last_whale_controls.midi_held_notes = {};
         }
         timing_snapshot = m_last_timing;
     }
@@ -1018,8 +1213,543 @@ void InferenceWorker::process_whale_job(const GenerationJob& job)
         + " gap=" + juce::String(pipeline_bucket_residual(wt), 1));
 }
 
+void InferenceWorker::process_enc_dec_job(const GenerationJob& job)
+{
+    DBG("InferenceWorker: enc-dec job #" + juce::String(job.job_id));
+    streamgen_log("InferenceWorker::process_enc_dec_job START id=" + juce::String(job.job_id));
+
+    const auto t_start = std::chrono::steady_clock::now();
+
+    const double queue_age_ms = (job.enqueue_time.time_since_epoch().count() != 0)
+        ? steady_delta_ms(job.enqueue_time, t_start)
+        : 0.0;
+
+    const auto t_tok = std::chrono::steady_clock::now();
+    update_tokenization();
+    const double prep_tokenize_ms = steady_delta_ms(t_tok, std::chrono::steady_clock::now());
+
+    m_inference_phase_kind.store(2, std::memory_order_relaxed);
+    m_inference_dit_step.store(0, std::memory_order_relaxed);
+
+    const auto t_snap = std::chrono::steady_clock::now();
+    std::vector<float> live_mono_window;
+    m_processor.snapshot_streamgen_mono_whale_window(job.keep_end_sample, live_mono_window);
+    const double prep_snapshot_ms = steady_delta_ms(t_snap, std::chrono::steady_clock::now());
+
+    if (live_mono_window.empty())
+    {
+        streamgen_log("InferenceWorker::process_enc_dec_job live mono snapshot empty");
+        m_inference_phase_kind.store(0, std::memory_order_relaxed);
+        m_inference_dit_step.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    const auto t_lc = std::chrono::steady_clock::now();
+    std::vector<float> live_rms;
+    std::vector<float> live_cqt;
+    sao::WhaleLiveControls::Diagnostics controls_diag{};
+    if (m_whale_live_controls != nullptr)
+    {
+        sao::ZenonPipelineConfig live_cfg = m_config;
+        live_cfg.cqt_top_k = job.midi_cqt_augment ? 2 : job.cqt_top_k;
+        m_whale_live_controls->compute(live_mono_window, live_cfg, live_rms, live_cqt, &controls_diag);
+    }
+    else
+    {
+        streamgen_log("InferenceWorker::process_enc_dec_job missing WhaleLiveControls instance");
+    }
+    const double prep_live_controls_ms = steady_delta_ms(t_lc, std::chrono::steady_clock::now());
+    if (static_cast<int>(live_rms.size()) != m_config.latent_length
+        || static_cast<int>(live_cqt.size()) != 128 * m_config.latent_length)
+    {
+        streamgen_log(
+            "InferenceWorker::process_enc_dec_job live controls shape mismatch "
+            "rms=" + juce::String(static_cast<int>(live_rms.size()))
+            + " cqt=" + juce::String(static_cast<int>(live_cqt.size()))
+            + " expected_rms=" + juce::String(m_config.latent_length)
+            + " expected_cqt=" + juce::String(128 * m_config.latent_length));
+        m_inference_phase_kind.store(0, std::memory_order_relaxed);
+        m_inference_dit_step.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    if (job.midi_cqt_augment)
+    {
+        std::array<bool, 128> held{};
+        m_processor.midi_note_state().snapshot(held);
+        sao::augment_cqt_with_midi(live_cqt, held, m_config.latent_length, 8);
+    }
+
+    const int block_latent = m_enc_dec_pipeline->block_latents();
+    const int ds = m_config.downsampling_ratio;
+    const int64_t novel_samples = static_cast<int64_t>(block_latent) * static_cast<int64_t>(ds);
+    const std::vector<float>* carry_in = m_whale_inpaint_carry.empty() ? nullptr : &m_whale_inpaint_carry;
+
+    std::string tensor_dump_dir;
+    {
+        const char* td = std::getenv("STREAMGEN_DUMP_TENSOR_DIR");
+        if (td != nullptr && td[0] != '\0')
+            tensor_dump_dir = td;
+    }
+
+    sao::median_filter_1d(live_rms, m_config.latent_length, 1, job.median_filter_size);
+    sao::median_filter_1d(live_cqt, m_config.latent_length, 128, job.median_filter_size);
+
+    {
+        constexpr float eps = 1e-6f;
+        int clip_count = 0;
+        for (int t = 0; t < m_config.latent_length; ++t)
+        {
+            const float v = live_rms[static_cast<size_t>(t)];
+            if (v <= m_config.rms_pass_through_min + eps ||
+                v >= m_config.rms_pass_through_max - eps)
+                ++clip_count;
+        }
+        rms_clipping_frame_count.store(clip_count, std::memory_order_relaxed);
+    }
+
+    const auto t_gen_begin = std::chrono::steady_clock::now();
+    const double prep_ms = steady_delta_ms(t_start, t_gen_begin);
+
+    constexpr float kEncDecCfgScale = 1.0f;
+    auto output = m_enc_dec_pipeline->generate_single_block(
+        m_input_ids,
+        m_attention_mask,
+        live_rms,
+        live_cqt,
+        static_cast<uint32_t>(job.job_id),
+        job.steps,
+        kEncDecCfgScale,
+        carry_in,
+        &m_whale_inpaint_carry,
+        tensor_dump_dir,
+        static_cast<int>(job.job_id));
+
+    const auto t_gen_end = std::chrono::steady_clock::now();
+
+    const int64_t num_out = static_cast<int64_t>(output.size() / 2);
+    if (output.empty() || num_out < novel_samples)
+    {
+        streamgen_log(
+            "InferenceWorker::process_enc_dec_job empty or short output; clearing carry n=" + juce::String(static_cast<int>(num_out)));
+        m_whale_inpaint_carry.clear();
+        m_inference_phase_kind.store(0, std::memory_order_relaxed);
+        m_inference_dit_step.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    dump_whale_job_wav_if_env(output, job.job_id, m_config.sample_rate);
+
+    if (!m_parity_novel_wav_out.getFullPathName().isEmpty())
+        m_parity_novel_concat_stereo.insert(
+            m_parity_novel_concat_stereo.end(), output.begin(), output.end());
+
+    constexpr int kEncDecXfade = 0;
+    const auto t_write = std::chrono::steady_clock::now();
+    m_processor.write_output(output, job.output_start_sample(), novel_samples, kEncDecXfade);
+    const double write_output_ms = steady_delta_ms(t_write, std::chrono::steady_clock::now());
+
+    const auto t_wall_end = std::chrono::steady_clock::now();
+    const double post_ms = steady_delta_ms(t_gen_end, t_wall_end);
+    const double total_ms = steady_delta_ms(t_start, t_wall_end);
+
+    if (m_timeline != nullptr)
+        m_timeline->record_completed(job.job_id, job, total_ms, novel_samples);
+
+    const auto& wt = m_enc_dec_pipeline->timing();
+    StageTiming timing_snapshot{};
+    {
+        std::lock_guard<std::mutex> lock(m_worker_state_mutex);
+        m_last_timing.vae_encode_ms = 0.0;
+        m_last_timing.t5_encode_ms = wt.t5_encode_ms;
+        m_last_timing.conditioning_ms = wt.conditioning_ms;
+        m_last_timing.conditioning_number_embed_ms = wt.conditioning_number_embed_ms;
+        m_last_timing.conditioning_assemble_ms = wt.conditioning_assemble_ms;
+        m_last_timing.sampling_total_ms = wt.sampling_total_ms;
+        m_last_timing.vae_decode_ms = wt.vae_decode_ms;
+        m_last_timing.pipeline_control_prep_ms = wt.pipeline_control_prep_ms;
+        m_last_timing.pipeline_whale_rms_build_ms = wt.pipeline_whale_rms_build_ms;
+        m_last_timing.pipeline_whale_cqt_build_ms = wt.pipeline_whale_cqt_build_ms;
+        m_last_timing.pipeline_inpaint_bootstrap_ms = wt.pipeline_inpaint_bootstrap_ms;
+        m_last_timing.pipeline_block_bookkeep_ms = wt.pipeline_block_bookkeep_ms;
+        m_last_timing.pipeline_latent_pack_ms = wt.pipeline_latent_pack_ms;
+        m_last_timing.pipeline_zenon_noise_ms = wt.pipeline_zenon_noise_ms;
+        m_last_timing.pipeline_report_total_ms = wt.total_ms;
+        m_last_timing.prep_ms = prep_ms;
+        m_last_timing.prep_whale_rms_ms = controls_diag.rms_compute_ms;
+        m_last_timing.prep_whale_cqt_ms = controls_diag.cqt_compute_ms;
+        m_last_timing.prep_tokenize_ms = prep_tokenize_ms;
+        m_last_timing.prep_snapshot_ms = prep_snapshot_ms;
+        m_last_timing.prep_live_controls_ms = prep_live_controls_ms;
+        m_last_timing.post_ms = post_ms;
+        m_last_timing.write_output_ms = write_output_ms;
+        m_last_timing.pipeline_bucket_residual_ms = pipeline_bucket_residual(wt);
+        m_last_timing.queue_age_ms = queue_age_ms;
+        m_last_timing.total_ms = total_ms;
+        m_last_timing.steps = job.steps;
+
+        m_last_snapshot.timing = {};
+        m_last_snapshot.diagnostics = {};
+        m_last_snapshot.job = job;
+        m_last_snapshot.t5_sequence_length = m_input_ids.size();
+        m_last_snapshot.t5_attention_nonzero_positions = 0;
+        for (int64_t m : m_attention_mask)
+        {
+            if (m != 0)
+                ++m_last_snapshot.t5_attention_nonzero_positions;
+        }
+        m_last_snapshot.wall_clock_ms = total_ms;
+        m_last_snapshot.last_worker_error.clear();
+        if (m_controls_inspect_enabled.load(std::memory_order_relaxed))
+        {
+            m_last_whale_controls.job_id = job.job_id;
+            m_last_whale_controls.rms = pass_through_normalize_copy(
+                live_rms, m_config.rms_pass_through_min, m_config.rms_pass_through_max);
+            m_last_whale_controls.cqt = pass_through_normalize_copy(
+                live_cqt, m_config.cqt_pass_through_min, m_config.cqt_pass_through_max);
+            m_last_whale_controls.used_rms_onnx = controls_diag.used_rms_onnx;
+            m_last_whale_controls.used_cqt_onnx = controls_diag.used_cqt_onnx;
+            m_last_whale_controls.rms_compute_ms = controls_diag.rms_compute_ms;
+            m_last_whale_controls.cqt_compute_ms = controls_diag.cqt_compute_ms;
+            m_last_whale_controls.midi_cqt_augment = job.midi_cqt_augment;
+            if (job.midi_cqt_augment)
+                m_processor.midi_note_state().snapshot(m_last_whale_controls.midi_held_notes);
+            else
+                m_last_whale_controls.midi_held_notes = {};
+        }
+        timing_snapshot = m_last_timing;
+    }
+
+    log_full_stage_timing("enc_dec", job.job_id, timing_snapshot);
+
+    m_processor.scheduler().status.last_latency_ms.store(total_ms, std::memory_order_relaxed);
+    m_inference_phase_kind.store(0, std::memory_order_relaxed);
+    m_inference_dit_step.store(0, std::memory_order_relaxed);
+
+    DBG("InferenceWorker: enc-dec job #" + juce::String(job.job_id)
+        + " wall=" + juce::String(total_ms, 1) + "ms"
+        + " prep=" + juce::String(prep_ms, 1)
+        + " post=" + juce::String(post_ms, 1)
+        + " t5=" + juce::String(wt.t5_encode_ms, 1)
+        + " cond=" + juce::String(wt.conditioning_ms, 1)
+        + " dit=" + juce::String(wt.sampling_total_ms, 1)
+        + " vae_dec=" + juce::String(wt.vae_decode_ms, 1)
+        + " pipe_rpt=" + juce::String(wt.total_ms, 1)
+        + " gap=" + juce::String(pipeline_bucket_residual(wt), 1));
+}
+
+void InferenceWorker::process_saos_job(const GenerationJob& job)
+{
+    DBG("InferenceWorker: SAOS job #" + juce::String(job.job_id));
+    streamgen_log("InferenceWorker::process_saos_job START id=" + juce::String(job.job_id));
+
+    const auto t_start = std::chrono::steady_clock::now();
+
+    const double queue_age_ms = (job.enqueue_time.time_since_epoch().count() != 0)
+        ? steady_delta_ms(job.enqueue_time, t_start) : 0.0;
+
+    const auto t_tok = std::chrono::steady_clock::now();
+    update_tokenization();
+    const double prep_tokenize_ms = steady_delta_ms(t_tok, std::chrono::steady_clock::now());
+
+    m_inference_phase_kind.store(2, std::memory_order_relaxed);
+    m_inference_dit_step.store(0, std::memory_order_relaxed);
+
+    // Snapshot live audio (mono @ model sample rate)
+    const auto t_snap = std::chrono::steady_clock::now();
+    std::vector<float> live_mono_window;
+    m_processor.snapshot_streamgen_mono_whale_window(job.keep_end_sample, live_mono_window);
+    const double prep_snapshot_ms = steady_delta_ms(t_snap, std::chrono::steady_clock::now());
+
+    if (live_mono_window.empty())
+    {
+        streamgen_log("InferenceWorker::process_saos_job live mono snapshot empty");
+        m_inference_phase_kind.store(0, std::memory_order_relaxed);
+        m_inference_dit_step.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    // Compute live RMS + CQT controls from audio
+    const auto t_lc = std::chrono::steady_clock::now();
+    std::vector<float> live_rms;
+    std::vector<float> live_cqt;
+    sao::WhaleLiveControls::Diagnostics controls_diag{};
+    if (m_whale_live_controls != nullptr)
+    {
+        sao::ZenonPipelineConfig live_cfg = m_config;
+        live_cfg.cqt_top_k = job.midi_cqt_augment ? 2 : job.cqt_top_k;
+        m_whale_live_controls->compute(live_mono_window, live_cfg, live_rms, live_cqt, &controls_diag);
+    }
+    else
+        streamgen_log("InferenceWorker::process_saos_job missing WhaleLiveControls instance");
+    const double prep_live_controls_ms = steady_delta_ms(t_lc, std::chrono::steady_clock::now());
+
+    if (static_cast<int>(live_rms.size()) != m_config.latent_length
+        || static_cast<int>(live_cqt.size()) != 128 * m_config.latent_length)
+    {
+        streamgen_log(
+            "InferenceWorker::process_saos_job controls shape mismatch"
+            " rms=" + juce::String(static_cast<int>(live_rms.size()))
+            + " cqt=" + juce::String(static_cast<int>(live_cqt.size()))
+            + " expected_rms=" + juce::String(m_config.latent_length)
+            + " expected_cqt=" + juce::String(128 * m_config.latent_length));
+        m_inference_phase_kind.store(0, std::memory_order_relaxed);
+        m_inference_dit_step.store(0, std::memory_order_relaxed);
+        return;
+    }
+    {
+        const char* cqt_src = controls_diag.used_cqt_onnx ? "onnx"
+            : controls_diag.used_cqt_native ? "native_librosa" : "cpu_kiss";
+        streamgen_log(
+            "SAOS live controls job=" + juce::String(job.job_id)
+            + " rms_src=" + juce::String(controls_diag.used_rms_onnx ? "onnx" : "cpu")
+            + " cqt_src=" + juce::String(cqt_src)
+            + " rms_ms=" + juce::String(controls_diag.rms_compute_ms, 2)
+            + " cqt_ms=" + juce::String(controls_diag.cqt_compute_ms, 2)
+            + " samples=" + juce::String(controls_diag.input_samples)
+            + " midi_cqt=" + juce::String(job.midi_cqt_augment ? "on" : "off"));
+    }
+
+    if (job.midi_cqt_augment)
+    {
+        std::array<bool, 128> held{};
+        m_processor.midi_note_state().snapshot(held);
+        sao::augment_cqt_with_midi(live_cqt, held, m_config.latent_length, 8);
+    }
+
+    const int ds = m_config.downsampling_ratio;
+    const int blk = m_config.block_size;
+    const int ctx = m_config.context_size;
+    const int T = m_config.latent_length;
+    const int64_t novel_samples = static_cast<int64_t>(blk) * static_cast<int64_t>(ds);
+    const std::vector<float>* carry_in = m_whale_inpaint_carry.empty() ? nullptr : &m_whale_inpaint_carry;
+
+    // --- Phase 2 fix: mask zero-context positions with pass_through_min ---
+    // Positions [0 : max(0, ctx - blocks_generated * blk)] have no corresponding
+    // generated latents yet (carry is zeros there), so controls should be
+    // pass_through_min to match the CLI / training-time silence alignment.
+    {
+        const int populated = m_saos_blocks_generated * blk;
+        const int zero_end = std::max(0, ctx - populated);
+        if (zero_end > 0)
+        {
+            const float rms_min = m_config.rms_pass_through_min;
+            const float cqt_min = m_config.cqt_pass_through_min;
+            std::fill(live_rms.begin(), live_rms.begin() + zero_end, rms_min);
+            for (int c = 0; c < 128; ++c)
+                std::fill(live_cqt.begin() + c * T, live_cqt.begin() + c * T + zero_end, cqt_min);
+        }
+    }
+
+    // --- Diagnostic dump (SAOS_DUMP_CONTROLS env var) ---
+    {
+        static const std::string dump_dir = []() -> std::string {
+            const char* p = std::getenv("SAOS_DUMP_CONTROLS");
+            return (p == nullptr) ? std::string{} : std::string{p};
+        }();
+        if (!dump_dir.empty())
+        {
+            namespace fs = std::filesystem;
+            fs::create_directories(dump_dir);
+            const std::string prefix = dump_dir + "/block_" + std::to_string(m_saos_blocks_generated);
+            cnpy::npy_save(prefix + "_rms_raw.npy", live_rms.data(),
+                           {static_cast<size_t>(T)}, "w");
+            cnpy::npy_save(prefix + "_cqt_raw.npy", live_cqt.data(),
+                           {128, static_cast<size_t>(T)}, "w");
+            if (m_saos_blocks_generated == 0)
+                streamgen_log("SAOS_DUMP_CONTROLS: writing to " + juce::String::fromUTF8(dump_dir.c_str()));
+        }
+    }
+
+    // --- Apply median filter to RMS/CQT controls (matches Python eval PassThroughConditioner) ---
+    sao::median_filter_1d(live_rms, T, 1, job.median_filter_size);
+    sao::median_filter_1d(live_cqt, T, 128, job.median_filter_size);
+
+    // --- Detect RMS clipping (frames that would normalize to 0.0 or 1.0) ---
+    {
+        constexpr float eps = 1e-6f;
+        int clip_count = 0;
+        for (int t = 0; t < T; ++t)
+        {
+            const float v = live_rms[static_cast<size_t>(t)];
+            if (v <= m_config.rms_pass_through_min + eps ||
+                v >= m_config.rms_pass_through_max - eps)
+                ++clip_count;
+        }
+        rms_clipping_frame_count.store(clip_count, std::memory_order_relaxed);
+    }
+
+    constexpr int k_t5_seq_len = 64;
+    const int t5_masked_elems = k_t5_seq_len * m_config.cond_token_dim;
+    const bool reuse_t5 = m_have_t5_cache
+        && static_cast<int>(m_cached_t5_masked.size()) == t5_masked_elems
+        && m_input_ids.size() == m_t5_cache_ids.size()
+        && m_attention_mask.size() == m_t5_cache_mask.size()
+        && std::equal(m_input_ids.begin(), m_input_ids.end(), m_t5_cache_ids.begin())
+        && std::equal(m_attention_mask.begin(), m_attention_mask.end(), m_t5_cache_mask.begin());
+    const std::vector<float>* precomputed_t5 = reuse_t5 ? &m_cached_t5_masked : nullptr;
+
+    const auto t_gen_begin = std::chrono::steady_clock::now();
+    const double prep_ms = steady_delta_ms(t_start, t_gen_begin);
+
+    auto output = m_saos_pipeline->generate_single_block(
+        m_input_ids,
+        m_attention_mask,
+        live_rms,
+        live_cqt,
+        static_cast<uint32_t>(job.job_id),
+        job.cfg_scale,
+        job.input_add_cfg_scale,
+        carry_in,
+        &m_whale_inpaint_carry,
+        precomputed_t5);
+
+    const auto t_gen_end = std::chrono::steady_clock::now();
+    const double gen_ms = steady_delta_ms(t_gen_begin, t_gen_end);
+
+    const auto t_t5_cache = std::chrono::steady_clock::now();
+    if (!reuse_t5)
+    {
+        m_cached_t5_masked = m_saos_pipeline->last_masked_t5_embeddings();
+        m_t5_cache_ids = m_input_ids;
+        m_t5_cache_mask = m_attention_mask;
+        m_have_t5_cache = true;
+    }
+    const double t5_cache_store_ms = steady_delta_ms(t_t5_cache, std::chrono::steady_clock::now());
+
+    const int64_t num_out = static_cast<int64_t>(output.size() / 2);
+    if (output.empty() || num_out < novel_samples)
+    {
+        streamgen_log(
+            "InferenceWorker::process_saos_job empty or short output; clearing carry n="
+            + juce::String(static_cast<int>(num_out)));
+        m_whale_inpaint_carry.clear();
+        m_saos_blocks_generated = 0;
+        m_inference_phase_kind.store(0, std::memory_order_relaxed);
+        m_inference_dit_step.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    constexpr int kSaosXfade = 0;
+    const auto t_write = std::chrono::steady_clock::now();
+    m_processor.write_output(output, job.output_start_sample(), novel_samples, kSaosXfade);
+    const double write_output_ms = steady_delta_ms(t_write, std::chrono::steady_clock::now());
+
+    ++m_saos_blocks_generated;
+
+    const auto t_state = std::chrono::steady_clock::now();
+    const auto& saos_timings = m_saos_pipeline->last_block_timings();
+    {
+        std::lock_guard<std::mutex> lock(m_worker_state_mutex);
+        m_last_timing = {};
+        m_last_timing.t5_encode_ms = saos_timings.t5_ms;
+        m_last_timing.conditioning_ms = saos_timings.cond_ms;
+        m_last_timing.sampling_total_ms = saos_timings.dit_ms;
+        m_last_timing.vae_decode_ms = saos_timings.vae_ms;
+        m_last_timing.prep_ms = prep_ms;
+        m_last_timing.prep_tokenize_ms = prep_tokenize_ms;
+        m_last_timing.prep_snapshot_ms = prep_snapshot_ms;
+        m_last_timing.prep_live_controls_ms = prep_live_controls_ms;
+        m_last_timing.post_ms = 0.0;
+        m_last_timing.write_output_ms = write_output_ms;
+        m_last_timing.queue_age_ms = queue_age_ms;
+        m_last_timing.total_ms = 0.0;
+        m_last_timing.steps = job.steps;
+
+        m_last_snapshot.timing = {};
+        m_last_snapshot.diagnostics = {};
+        m_last_snapshot.job = job;
+        m_last_snapshot.t5_sequence_length = m_input_ids.size();
+        m_last_snapshot.t5_attention_nonzero_positions = 0;
+        for (int64_t m : m_attention_mask)
+            if (m != 0)
+                ++m_last_snapshot.t5_attention_nonzero_positions;
+        m_last_snapshot.wall_clock_ms = 0.0;
+        m_last_snapshot.last_worker_error.clear();
+
+        if (m_controls_inspect_enabled.load(std::memory_order_relaxed))
+        {
+            m_last_whale_controls.job_id = job.job_id;
+            m_last_whale_controls.rms = pass_through_normalize_copy(
+                live_rms, m_config.rms_pass_through_min, m_config.rms_pass_through_max);
+            m_last_whale_controls.cqt = pass_through_normalize_copy(
+                live_cqt, m_config.cqt_pass_through_min, m_config.cqt_pass_through_max);
+            m_last_whale_controls.used_rms_onnx = controls_diag.used_rms_onnx;
+            m_last_whale_controls.used_cqt_onnx = controls_diag.used_cqt_onnx;
+            m_last_whale_controls.rms_compute_ms = controls_diag.rms_compute_ms;
+            m_last_whale_controls.cqt_compute_ms = controls_diag.cqt_compute_ms;
+            m_last_whale_controls.midi_cqt_augment = job.midi_cqt_augment;
+            if (job.midi_cqt_augment)
+                m_processor.midi_note_state().snapshot(m_last_whale_controls.midi_held_notes);
+            else
+                m_last_whale_controls.midi_held_notes = {};
+        }
+    }
+    const double state_lock_ms = steady_delta_ms(t_state, std::chrono::steady_clock::now());
+
+    const auto t_wall_end = std::chrono::steady_clock::now();
+    const double post_ms = steady_delta_ms(t_gen_end, t_wall_end);
+    const double total_ms = steady_delta_ms(t_start, t_wall_end);
+
+    m_last_timing.post_ms = post_ms;
+    m_last_timing.total_ms = total_ms;
+    m_last_snapshot.wall_clock_ms = total_ms;
+
+    const int64_t playhead_now = m_processor.scheduler().absolute_sample_pos();
+    const int64_t out_start = job.output_start_sample();
+    const int64_t out_end = out_start + novel_samples;
+    const int64_t headroom = out_end - playhead_now;
+    const int rate = m_processor.scheduler().effective_playback_rate_hz();
+    const double headroom_ms = rate > 0 ? 1000.0 * static_cast<double>(headroom) / static_cast<double>(rate) : 0.0;
+    const int queue_depth = m_processor.scheduler().status.queue_depth.load(std::memory_order_relaxed);
+
+    streamgen_log(juce::String::formatted(
+        "SAOS_JOB_SUMMARY id=%lld wall=%.1fms "
+        "gen[t5=%.1f cond=%.1f dit=%.1f vae=%.1f carry=%.1f]=%.1fms "
+        "prep[tok=%.1f snap=%.1f ctrl=%.1f]=%.1fms "
+        "post[t5c=%.1f write=%.1f state=%.1f]=%.1fms "
+        "headroom=%.0fms q_age=%.0fms q_depth=%d "
+        "carry=%s t5=%s",
+        static_cast<long long>(job.job_id),
+        total_ms,
+        saos_timings.t5_ms, saos_timings.cond_ms, saos_timings.dit_ms,
+        saos_timings.vae_ms, saos_timings.carry_ms, gen_ms,
+        prep_tokenize_ms, prep_snapshot_ms, prep_live_controls_ms, prep_ms,
+        t5_cache_store_ms, write_output_ms, state_lock_ms, post_ms,
+        headroom_ms, queue_age_ms, queue_depth,
+        m_whale_inpaint_carry.empty() ? "none" : "warm",
+        reuse_t5 ? "cached" : "fresh"));
+
+    m_processor.scheduler().status.landing_late.store(headroom < 0, std::memory_order_relaxed);
+    if (headroom < 0)
+        streamgen_log(juce::String::formatted(
+            "SAOS WARNING: output landed BEHIND playhead by %lld samples (%.0fms)",
+            static_cast<long long>(-headroom), -headroom_ms));
+
+    m_processor.scheduler().status.last_latency_ms.store(total_ms, std::memory_order_relaxed);
+    m_inference_phase_kind.store(0, std::memory_order_relaxed);
+    m_inference_dit_step.store(0, std::memory_order_relaxed);
+
+    DBG("InferenceWorker: SAOS job #" + juce::String(job.job_id)
+        + " wall=" + juce::String(total_ms, 1) + "ms"
+        + " gen=" + juce::String(gen_ms, 1)
+        + " prep=" + juce::String(prep_ms, 1)
+        + " post=" + juce::String(post_ms, 1)
+        + " headroom=" + juce::String(headroom_ms, 0) + "ms");
+}
+
 void InferenceWorker::process_job(const GenerationJob& job)
 {
+    if (m_saos_mode)
+    {
+        process_saos_job(job);
+        return;
+    }
+    if (m_enc_dec_mode)
+    {
+        process_enc_dec_job(job);
+        return;
+    }
     if (m_whale_mode)
     {
         process_whale_job(job);

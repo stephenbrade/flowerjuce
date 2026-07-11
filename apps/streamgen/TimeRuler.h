@@ -14,6 +14,7 @@ struct ModelConstants {
     int latent_dim = 64;
     int latent_length = 256;
     int downsampling_ratio = 2048;  // sample_size / latent_length
+    int saos_block_size = 0;        // >0 when SAOS self-forcing mode (e.g. 10)
 
     double window_seconds() const
     {
@@ -49,7 +50,11 @@ struct GenerationJob {
     float keep_ratio = 0.5f;
     int steps = 8;
     float cfg_scale = 7.0f;
+    float input_add_cfg_scale = 2.0f;
     float seconds_total = 11.888616f;
+    int median_filter_size = 7;
+    int cqt_top_k = 4;
+    bool midi_cqt_augment = false;
 
     /// Absolute sample where decoded generation begins on the timeline.
     int64_t output_start_sample() const { return keep_end_sample + output_delay_samples; }
@@ -114,6 +119,7 @@ struct GenerationStatus {
     std::atomic<double> last_latency_ms{0.0};
     std::atomic<int64_t> last_job_id{-1};
     std::atomic<bool> worker_busy{false};
+    std::atomic<bool> landing_late{false};
 };
 
 /// Converts between absolute sample position and wall-clock seconds.

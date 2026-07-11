@@ -20,12 +20,14 @@
 #include "InferenceWorker.h"
 #include "TimeRuler.h"
 
+#include "sao_inference/SoxrResample.h"
 #include "sao_inference/ZenonPipelineConfig.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -150,27 +152,16 @@ static std::vector<float> resample_mono_linear(
     if (std::abs(source_hz - target_hz) < 1.0e-3)
         return input;
 
-    const double ratio = source_hz / target_hz;
-    const auto out_len = static_cast<size_t>(std::max(
-        1.0,
-        std::ceil(static_cast<double>(input.size()) / ratio)));
-    std::vector<float> output(out_len);
-    const size_t last_in = input.size() - 1u;
-
-    for (size_t j = 0; j < out_len; ++j)
-    {
-        const double src_f = static_cast<double>(j) * ratio;
-        const auto i0 = static_cast<size_t>(std::floor(src_f));
-        const float frac = static_cast<float>(src_f - std::floor(src_f));
-        if (i0 >= last_in)
-            output[j] = input[last_in];
-        else
-            output[j] = input[i0] * (1.0f - frac) + input[i0 + 1u] * frac;
-    }
+    auto result = sao::soxr_resample_planar(
+        input,
+        static_cast<int>(input.size()),
+        static_cast<int>(source_hz),
+        static_cast<int>(target_hz),
+        1);
 
     std::cout << "  Resampled mono: " << input.size() << " @ " << source_hz << " Hz -> "
-              << output.size() << " @ " << target_hz << " Hz" << std::endl;
-    return output;
+              << result.size() << " @ " << target_hz << " Hz" << std::endl;
+    return result;
 }
 
 struct TimingEntry {

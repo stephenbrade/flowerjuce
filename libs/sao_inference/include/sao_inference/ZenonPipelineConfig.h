@@ -73,6 +73,33 @@ struct ZenonPipelineConfig {
     std::string silence_mean_bin_path;
     std::string silence_scale_bin_path;
 
+    // -----------------------------------------------------------------------
+    // Enc-Dec block-AR (same architecture as Whale, configurable context size)
+    // -----------------------------------------------------------------------
+    /// Context (prefix) latent frames for enc-dec models. block_latent = latent_length - enc_dec_context_latents.
+    /// 0 means this is NOT an enc-dec model.
+    int enc_dec_context_latents = 0;
+
+    // -----------------------------------------------------------------------
+    // SAOS Self-Forcing (arc-distilled DiT with KV-cache prefill+decode)
+    // -----------------------------------------------------------------------
+    /// Prefill ONNX: processes full context window (context_size + block_size frames),
+    /// emits v + 64 KV-cache tensors (32 self-attn + 32 cross-attn).
+    std::string dit_prefill_onnx_path;
+    /// Decode ONNX: takes 73 inputs (9 standard + 64 cache), emits v for block_size frames.
+    std::string dit_decode_onnx_path;
+    /// Number of context (encoder) frames passed to the prefill model.
+    int context_size = 0;
+    /// Number of novel decoder frames generated per decode step.
+    /// 0 means this is NOT an SAOS self-forcing model.
+    int block_size = 0;
+    /// Pingpong (rectified-flow) sampler steps per block.
+    int num_pingpong_steps = 10;
+    /// Text guidance scale (s_T in double-CFG).
+    float cfg_scale = 6.0f;
+    /// input_add guidance scale (s_I in double-CFG).
+    float input_add_cfg_scale = 1.0f;
+
     /// When true, VAE uses MLX Metal (see manifest `mlx/` paths) instead of ONNX CPU.
     bool use_mlx_vae = false;
     std::string mlx_vae_weights_path;
@@ -87,6 +114,13 @@ struct ZenonPipelineConfig {
     float rms_pass_through_max = 12.0f;
     float cqt_pass_through_min = 0.0f;
     float cqt_pass_through_max = 1.0f;
+
+    /// When false, skip the global-max-80dB dynamic floor in compute_rms_a_weighted_16k,
+    /// letting raw dB values pass through (only clamped to kMinDB=-100).
+    bool rms_use_global_db_floor = true;
+
+    /// CQT top-k binarization (native librosa + Kiss CPU paths). ONNX ``whale_cqt_control`` bakes in k.
+    int cqt_top_k = 4;
 
     /// Load configuration from a zenon_pipeline_manifest.json file.
     ///

@@ -24,6 +24,15 @@ std::vector<float> whale_load_cqt_npy(const std::string& path, int latent_frames
 /// Shorter files are padded with ``pad_value`` (default: PassThrough min dBFS, maps to 0 after norm).
 std::vector<float> whale_load_rms_npy(const std::string& path, int latent_frames, float pad_value = -40.0f);
 
+/// A-weighted RMS matching Python ``a_weighted_gpu`` from training (SAOS):
+/// resample to 16 kHz, STFT(1024, 160), power→dB, A-weight in dB domain, mean.
+/// Returns flat ``(latent_frames,)`` of dB values in ~[-100, -10].
+std::vector<float> whale_extract_rms_a_weighted_16k(
+    const std::vector<float>& mono,
+    int sample_rate,
+    int latent_frames,
+    bool use_global_db_floor = true);
+
 /// Run ``stable-audio-tools/scripts/whale_cqt_compute.py`` (librosa / ``compute_cqt``) in a subprocess.
 /// Returns flat ``(128 * latent_frames)`` row-major **[bin][time]** (same as ``whale_load_cqt_npy``), or empty on failure.
 /// This is the practical way to match Python training controls without porting librosa’s full VQT to C++.

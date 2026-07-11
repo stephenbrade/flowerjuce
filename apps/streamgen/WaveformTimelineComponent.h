@@ -61,6 +61,9 @@ public:
     /// Ruler labels: wall-clock (MM:SS) vs bars/beats from session start.
     void set_time_axis_for_paint(bool musical, float bpm, int beats_per_bar, int time_sig_denominator);
 
+    /// Lock waveform display to a fixed gain (1.0 = no scaling). Pass <= 0 to re-enable adaptive.
+    void set_fixed_display_gain(float gain);
+
     void paint(juce::Graphics& g) override;
     void mouseMove(const juce::MouseEvent& event) override;
     void mouseExit(const juce::MouseEvent& event) override;
@@ -93,6 +96,7 @@ private:
 
     /// Smoothed vertical normalization (see paint); avoids frame-to-frame scale pumping.
     float m_waveform_display_gain = 1.0f;
+    bool m_fixed_gain = false;
 };
 
 } // namespace streamgen

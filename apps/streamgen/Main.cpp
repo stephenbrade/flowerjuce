@@ -215,6 +215,7 @@ public:
         ensure_audio_channel_masks(m_device_manager, 1, 2);
         streamgen_log("StreamGen initialise: addAudioCallback (default device will open)");
         m_device_manager.addAudioCallback(m_processor.get());
+        m_device_manager.addMidiInputDeviceCallback("", &m_processor->midi_callback());
         if (auto* dev = m_device_manager.getCurrentAudioDevice())
             streamgen_log("StreamGen initialise: current device=" + dev->getName()
                 + " sr=" + juce::String(dev->getCurrentSampleRate())
@@ -235,6 +236,7 @@ public:
 
     void shutdown() override
     {
+        m_device_manager.removeMidiInputDeviceCallback("", &m_processor->midi_callback());
         m_device_manager.removeAudioCallback(m_processor.get());
         m_main_window = nullptr;
         m_processor = nullptr;

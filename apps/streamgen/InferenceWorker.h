@@ -6,12 +6,15 @@
 
 #include <juce_core/juce_core.h>
 
+#include <sao_inference/EncDecPipeline.h>
 #include <sao_inference/WhaleLiveControls.h>
 #include <sao_inference/WhalePipeline.h>
+#include <sao_inference/SaosSelfForcingPipeline.h>
 #include <sao_inference/ZenonPipeline.h>
 #include <sao_inference/ZenonPipelineConfig.h>
 #include <sao_inference/Tokenizer.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -30,6 +33,8 @@ struct WhaleControlsPreview {
     bool used_cqt_onnx = false;
     double rms_compute_ms = 0.0;
     double cqt_compute_ms = 0.0;
+    std::array<bool, 128> midi_held_notes{};
+    bool midi_cqt_augment = false;
 };
 
 /// Background thread that runs the ZenonPipeline inference loop.
@@ -95,8 +100,11 @@ public:
     /// When true, `generate()` prints stdout timing (default off for GUI; CLI uses verbose pipeline).
     void set_pipeline_verbose(bool verbose);
 
-    /// Clears whale block-AR latent carry (call on session reset / after loading a new whale pipeline).
+    /// Clears whale / SAOS block-AR latent carry (call on session reset / after loading a new pipeline).
     void clear_whale_block_ar_carry_state();
+
+    /// Loaded manifest config (sample rate, latent layout, `cqt_top_k`, etc.).
+    const sao::ZenonPipelineConfig& zenon_config() const { return m_config; }
 
     /// Prime ONNX Runtime / GPU with one discarded ``generate_single_block`` (Whale only).
     ///
@@ -122,7 +130,7 @@ public:
     std::atomic<int> crossfade_samples{4410}; // 100ms @ 44100
 
     /// Whether the pipeline is loaded and ready.
-    bool is_loaded() const { return m_pipeline != nullptr || m_whale_pipeline != nullptr; }
+    bool is_loaded() const { return m_pipeline != nullptr || m_whale_pipeline != nullptr || m_saos_pipeline != nullptr || m_enc_dec_pipeline != nullptr; }
 
     void run() override;
 
@@ -135,6 +143,8 @@ public:
 
 private:
     void process_whale_job(const GenerationJob& job);
+    void process_saos_job(const GenerationJob& job);
+    void process_enc_dec_job(const GenerationJob& job);
     void update_tokenization();
 
     StreamGenProcessor& m_processor;
@@ -142,11 +152,20 @@ private:
 
     std::unique_ptr<sao::ZenonPipeline> m_pipeline;
     std::unique_ptr<sao::WhalePipeline> m_whale_pipeline;
+    std::unique_ptr<sao::SaosSelfForcingPipeline> m_saos_pipeline;
+    std::unique_ptr<sao::EncDecPipeline> m_enc_dec_pipeline;
     std::unique_ptr<sao::WhaleLiveControls> m_whale_live_controls;
     bool m_whale_mode = false;
+    bool m_saos_mode = false;
+    bool m_enc_dec_mode = false;
 
-    /// Sliding DiT inpaint latents between whale jobs (`latent_dim * latent_length`); mirrors ``blockar_test``.
+    /// Sliding DiT inpaint latents between whale/SAOS jobs (`latent_dim * latent_length`).
     std::vector<float> m_whale_inpaint_carry;
+
+    /// Number of SAOS self-forcing blocks generated since last carry reset.
+    /// Used to determine how much of the context region has valid generated latents
+    /// (positions [max(0, ctx - m_saos_blocks_generated * blk) : ctx] are populated).
+    int m_saos_blocks_generated = 0;
 
     /// When true, Whale `ref_audio` window is zeros (controls from parity timeline or ring).
     bool m_whale_parity_silent_ref = false;
@@ -183,6 +202,10 @@ private:
     std::atomic<int> m_inference_phase_kind{0};
     /// 1-based DiT step when `m_inference_phase_kind == 2`.
     std::atomic<int> m_inference_dit_step{0};
+
+public:
+    /// Number of RMS frames at normalized 0.0 or 1.0 (clipping) in the last job.
+    std::atomic<int> rms_clipping_frame_count{0};
 };
 
 } // namespace streamgen

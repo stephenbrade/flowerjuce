@@ -71,6 +71,7 @@ public:
     std::atomic<float> keep_ratio{0.5f};
     std::atomic<int> steps{8};
     std::atomic<float> cfg_scale{7.0f};
+    std::atomic<float> input_add_cfg_scale{2.0f};
     /// Seconds after keep_end where generated drums land in the timeline (0 = immediate).
     std::atomic<float> schedule_delay_seconds{0.0f};
     std::atomic<bool> generation_enabled{false};
@@ -107,6 +108,20 @@ public:
     {
         return whale_fixed_keep_enabled.load(std::memory_order_relaxed);
     }
+
+    /// Median filter kernel size for RMS/CQT controls (1 = off, 3, 5, 7).
+    std::atomic<int> median_filter_size{7};
+
+    /// CQT top-k for native / Kiss CPU paths (1, 2, 4, 8 in UI; ONNX CQT ignores).
+    std::atomic<int> cqt_top_k{4};
+
+    /// When true, held MIDI notes augment the CQT condition (mic top-2 + MIDI*RMS -> top-8 binary).
+    std::atomic<bool> midi_cqt_augment{false};
+
+    /// Block-AR FIFO mode: when enabled, pop_job returns jobs oldest-first instead of
+    /// dropping stale jobs. Required for self-forcing / block-AR pipelines where the carry
+    /// buffer chains consecutive blocks and skipping breaks continuity.
+    std::atomic<bool> block_ar_fifo_mode{false};
 
 private:
     void enqueue_job(int64_t keep_end_sample);

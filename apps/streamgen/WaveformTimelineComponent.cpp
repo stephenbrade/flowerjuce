@@ -315,6 +315,19 @@ void WaveformTimelineComponent::mouseExit(const juce::MouseEvent& event)
     Component::mouseExit(event);
 }
 
+void WaveformTimelineComponent::set_fixed_display_gain(float gain)
+{
+    if (gain <= 0.0f)
+    {
+        m_fixed_gain = false;
+    }
+    else
+    {
+        m_fixed_gain = true;
+        m_waveform_display_gain = gain;
+    }
+}
+
 void WaveformTimelineComponent::paint(juce::Graphics& g)
 {
     auto bounds = getLocalBounds();
@@ -496,10 +509,18 @@ void WaveformTimelineComponent::paint(juce::Graphics& g)
                 peak_abs = std::max(peak_abs, std::abs(m_max_px[static_cast<size_t>(px)]));
             }
         }
-        const float target_gain = std::min(1.0f / std::max(peak_abs, 1.0e-6f), 8.0f);
-        const float alpha = (target_gain < m_waveform_display_gain) ? k_waveform_gain_snap_down : k_waveform_gain_creep_up;
-        m_waveform_display_gain += (target_gain - m_waveform_display_gain) * alpha;
-        const float display_gain = m_waveform_display_gain;
+        float display_gain;
+        if (m_fixed_gain)
+        {
+            display_gain = m_waveform_display_gain;
+        }
+        else
+        {
+            const float target_gain = std::min(1.0f / std::max(peak_abs, 1.0e-6f), 8.0f);
+            const float alpha = (target_gain < m_waveform_display_gain) ? k_waveform_gain_snap_down : k_waveform_gain_creep_up;
+            m_waveform_display_gain += (target_gain - m_waveform_display_gain) * alpha;
+            display_gain = m_waveform_display_gain;
+        }
 
         if (split_drums)
         {

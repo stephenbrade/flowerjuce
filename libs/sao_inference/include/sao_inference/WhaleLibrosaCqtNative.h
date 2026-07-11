@@ -29,7 +29,8 @@ public:
         const std::vector<float>& mono,
         int sample_rate,
         int hop_length,
-        int latent_frames) const;
+        int latent_frames,
+        int top_k = 4) const;
 
 private:
     struct Impl;
@@ -43,6 +44,7 @@ std::vector<float> whale_compute_cqt_native(
     int sample_rate,
     int hop_length,
     int latent_frames,
-    const std::string& bases_npz_path);
+    const std::string& bases_npz_path,
+    int top_k = 4);
 
 } // namespace sao

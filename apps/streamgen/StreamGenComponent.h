@@ -57,6 +57,7 @@ private:
     void show_audio_settings();
     void show_simulation_window();
     void load_warmup_audio();
+    void load_loop_input();
     void try_load_default_audio_from_repo(const juce::File& manifest_file);
 
     /// Set scheduler + UI to default BPM / 4/4 musical grid when default repo test assets are loaded.
@@ -111,6 +112,7 @@ private:
     /// Last `wave_w` passed to bucket vectors; skip resize when unchanged.
     int m_waveform_bucket_width = -1;
     bool m_show_controls_inspect = false;
+    juce::String m_current_midi_device_id;
 };
 
 } // namespace streamgen

@@ -21,18 +21,44 @@ constexpr std::uint8_t k_drums_origin_warm = 1;
 constexpr std::uint8_t k_drums_origin_gen = 2;
 constexpr std::uint8_t k_drums_origin_hold = 3;
 
-bool sample_in_completed_gen_land(int64_t sample_abs, const std::vector<JobTimelineRecord>& jobs)
+struct MergedInterval { int64_t lo; int64_t hi; };
+
+/// Build sorted, merged intervals from completed jobs — O(N log N) once.
+std::vector<MergedInterval> build_gen_land_intervals(const std::vector<JobTimelineRecord>& jobs)
 {
-    for (const JobTimelineRecord& e : jobs)
+    std::vector<MergedInterval> raw;
+    raw.reserve(jobs.size());
+    for (const auto& e : jobs)
     {
         if (!e.has_completed || e.gen_samples <= 0)
             continue;
-        const int64_t lo = e.job.output_start_sample();
-        const int64_t hi = lo + e.gen_samples;
-        if (sample_abs >= lo && sample_abs < hi)
-            return true;
+        raw.push_back({e.job.output_start_sample(), e.job.output_start_sample() + e.gen_samples});
     }
-    return false;
+    std::sort(raw.begin(), raw.end(),
+              [](const MergedInterval& a, const MergedInterval& b) { return a.lo < b.lo; });
+    std::vector<MergedInterval> merged;
+    for (const auto& r : raw)
+    {
+        if (!merged.empty() && r.lo <= merged.back().hi)
+            merged.back().hi = std::max(merged.back().hi, r.hi);
+        else
+            merged.push_back(r);
+    }
+    return merged;
+}
+
+/// O(log N) lookup in pre-built merged intervals.
+bool sample_in_gen_land_fast(int64_t sample_abs, const std::vector<MergedInterval>& intervals)
+{
+    if (intervals.empty())
+        return false;
+    auto it = std::upper_bound(
+        intervals.begin(), intervals.end(), sample_abs,
+        [](int64_t s, const MergedInterval& iv) { return s < iv.lo; });
+    if (it == intervals.begin())
+        return false;
+    --it;
+    return sample_abs < it->hi;
 }
 
 inline int effective_device_hz(int current_sr, int model_sr)
@@ -191,6 +217,8 @@ void StreamGenProcessor::reset_timeline_and_transport()
         std::lock_guard<std::mutex> lock(m_sim_mutex);
         m_sim_file_phase = 0.0;
     }
+
+    m_loop_active.store(false, std::memory_order_relaxed);
 
     {
         std::lock_guard<std::mutex> lock(m_last_gen_mutex);
@@ -419,6 +447,10 @@ void StreamGenProcessor::audioDeviceIOCallbackWithContext(
             }
         }
     }
+
+    // --- Mix loop input into streamgen_audio ring (additive, after mic/sim write) ---
+    if (m_loop_active.load(std::memory_order_relaxed))
+        mix_loop_input_into_ring_at(num_samples, pos_block_start);
 
     // --- Read drums output from ring buffer ---
     if (num_output_channels >= 2 && output_data != nullptr)
@@ -891,6 +923,7 @@ void StreamGenProcessor::apply_whale_live_scheduler_defaults()
     auto& s = m_scheduler;
     s.musical_time_enabled.store(false);
     s.quantize_launch_beats.store(0);
+    s.block_ar_fifo_mode.store(true);
 
     const int ds = m_constants.downsampling_ratio;
     const int block_latent = kWhaleBlockAudioSamples / ds;
@@ -898,7 +931,8 @@ void StreamGenProcessor::apply_whale_live_scheduler_defaults()
     const float sr = static_cast<float>(m_constants.sample_rate);
 
     const float hop_s = static_cast<float>(kWhaleBlockAudioSamples) / sr;
-    const float delay_s = 2.0f * hop_s;
+    // Wall-clock land delay (seconds); UI "Land delay (s)" default for Whale / FSD50K live presets.
+    const float delay_s = 1.0f;
 
     s.schedule_delay_seconds.store(delay_s);
     s.schedule_delay_bars.store(0.0f);
@@ -910,16 +944,55 @@ void StreamGenProcessor::apply_whale_live_scheduler_defaults()
     s.set_whale_fixed_keep_ratio(kr);
     s.keep_ratio.store(kr);
     s.hop_seconds.store(hop_s);
-    s.steps.store(20);
+    s.steps.store(50);
     s.cfg_scale.store(1.0f);
+    s.median_filter_size.store(1);
 
     streamgen_log(juce::String::formatted(
-        "apply_whale_live_scheduler_defaults: delay_s=%.3f hop_s=%.3f keep_ratio=%.4f steps=20 cfg=1.0 (Whale %d-of-%d latents) musical=0 quant=0",
+        "apply_whale_live_scheduler_defaults: delay_s=%.3f hop_s=%.3f keep_ratio=%.4f steps=50 cfg=1.0 median=off fifo=on (Whale %d-of-%d latents) musical=0 quant=0",
         delay_s,
         hop_s,
         kr,
         Tlat - block_latent,
         Tlat));
+}
+
+void StreamGenProcessor::apply_saos_live_scheduler_defaults()
+{
+    auto& s = m_scheduler;
+    s.musical_time_enabled.store(false);
+    s.quantize_launch_beats.store(0);
+    s.block_ar_fifo_mode.store(true);
+
+    const int ds = m_constants.downsampling_ratio;
+    const int Tlat = m_constants.latent_length;
+
+    const int block_size = m_constants.saos_block_size > 0 ? m_constants.saos_block_size : 10;
+    const int block_audio = block_size * ds;
+    const float sr = static_cast<float>(m_constants.sample_rate);
+
+    const float hop_s = static_cast<float>(block_audio) / sr;
+    // Wall-clock land delay (seconds); UI default when SAOS self-forcing pipeline loads.
+    const float delay_s = 0.5f;
+
+    s.schedule_delay_seconds.store(delay_s);
+    s.schedule_delay_bars.store(0.0f);
+    s.schedule_delay_beats.store(0.0f);
+
+    const int ctx = Tlat - block_size;
+    const float kr = (ctx > 0)
+        ? static_cast<float>(ctx) / static_cast<float>(Tlat)
+        : 0.5f;
+    s.set_whale_fixed_keep_ratio(kr);
+    s.keep_ratio.store(kr);
+    s.hop_seconds.store(hop_s);
+    s.steps.store(6);
+    s.cfg_scale.store(12.0f);
+    s.input_add_cfg_scale.store(2.0f);
+
+    streamgen_log(juce::String::formatted(
+        "apply_saos_live_scheduler_defaults: delay_s=%.3f hop_s=%.3f keep_ratio=%.4f steps=6 text_cfg=12.0 input_cfg=2.0 fifo=on (SAOS ctx=%d blk=%d of %d latents) block_audio_offset=%d",
+        delay_s, hop_s, kr, ctx, block_size, Tlat, block_audio));
 }
 
 void StreamGenProcessor::set_whale_parity_control_mono_timeline(std::vector<float> mono_model_sr_timeline)
@@ -988,7 +1061,11 @@ void StreamGenProcessor::write_output(
     int64_t num_samples,
     int crossfade_samples)
 {
+    using Clock = std::chrono::steady_clock;
+    auto t_lock_begin = Clock::now();
     std::lock_guard<std::recursive_mutex> ring_lock(m_ring_rebuild_mutex);
+    auto t_lock_acquired = Clock::now();
+
     assert(static_cast<int64_t>(audio.size()) >= num_samples * NUM_CHANNELS);
     crossfade_samples = std::min(crossfade_samples, static_cast<int>(num_samples));
 
@@ -1014,8 +1091,21 @@ void StreamGenProcessor::write_output(
             m_drums_output_ring[base + 1] = new_right;
         }
     }
+    auto t_ring_done = Clock::now();
 
     commit_last_generation_snapshot(audio, start_sample, num_samples);
+    auto t_commit_done = Clock::now();
+
+    auto ms = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    const double lock_wait = ms(t_lock_begin, t_lock_acquired);
+    const double ring_write = ms(t_lock_acquired, t_ring_done);
+    const double commit = ms(t_ring_done, t_commit_done);
+    if (lock_wait > 0.5 || ring_write > 0.5 || commit > 0.5)
+        streamgen_log(juce::String::formatted(
+            "write_output detail: lock_wait=%.2fms ring_write=%.2fms commit=%.2fms n=%lld",
+            lock_wait, ring_write, commit, static_cast<long long>(num_samples)));
 }
 
 void StreamGenProcessor::set_simulation_playback_sample(int64_t sample)
@@ -1224,7 +1314,11 @@ void StreamGenProcessor::fill_recent_drums_source_buckets(
         return;
     }
 
-    const bool land_filter = gen_land_jobs != nullptr && !gen_land_jobs->empty();
+    const std::vector<MergedInterval> gen_intervals =
+        (gen_land_jobs != nullptr && !gen_land_jobs->empty())
+            ? build_gen_land_intervals(*gen_land_jobs)
+            : std::vector<MergedInterval>{};
+    const bool land_filter = !gen_intervals.empty();
 
     int64_t current_pos = m_scheduler.absolute_sample_pos();
     const int64_t past_span = static_cast<int64_t>(
@@ -1280,7 +1374,7 @@ void StreamGenProcessor::fill_recent_drums_source_buckets(
             }
             else if (origin == k_drums_origin_gen)
             {
-                const bool in_land = !land_filter || sample_in_completed_gen_land(sample_abs, *gen_land_jobs);
+                const bool in_land = !land_filter || sample_in_gen_land_fast(sample_abs, gen_intervals);
                 if (in_land)
                 {
                     if (v < gen_min[b])
@@ -1390,6 +1484,132 @@ void StreamGenProcessor::clear_simulation()
     m_sim_native_sample_rate_hz.store(44100, std::memory_order_relaxed);
 
     DBG("StreamGenProcessor: simulation cleared, reverting to live mic");
+}
+
+// --- Loop input ---
+
+bool StreamGenProcessor::load_loop_input(const juce::File& file)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader(
+        m_format_manager.createReaderFor(file));
+
+    if (reader == nullptr)
+    {
+        DBG("StreamGenProcessor: failed to load loop input: " + file.getFullPathName());
+        return false;
+    }
+
+    auto num_frames = static_cast<int64_t>(reader->lengthInSamples);
+    juce::AudioBuffer<float> buffer(static_cast<int>(reader->numChannels), static_cast<int>(num_frames));
+    reader->read(&buffer, 0, static_cast<int>(num_frames), 0, true, true);
+
+    std::vector<float> mono(static_cast<size_t>(num_frames));
+    if (reader->numChannels == 1)
+    {
+        std::memcpy(mono.data(), buffer.getReadPointer(0),
+                     static_cast<size_t>(num_frames) * sizeof(float));
+    }
+    else
+    {
+        const float* left = buffer.getReadPointer(0);
+        const float* right = buffer.getReadPointer(1);
+        for (int64_t i = 0; i < num_frames; ++i)
+            mono[static_cast<size_t>(i)] = (left[i] + right[i]) * 0.5f;
+    }
+
+    const int wav_sr = reader->sampleRate > 0.0
+        ? juce::jlimit(8000, 384000, static_cast<int>(std::lround(reader->sampleRate)))
+        : 44100;
+
+    {
+        std::lock_guard<std::mutex> lock(m_loop_mutex);
+        m_loop_audio = std::move(mono);
+        m_loop_length_samples = num_frames;
+    }
+
+    m_loop_native_sample_rate_hz.store(wav_sr, std::memory_order_relaxed);
+    m_loop_display_name = file.getFileName();
+
+    DBG("StreamGenProcessor: loaded loop input: " + file.getFileName()
+        + " (" + juce::String(num_frames) + " frames @ " + juce::String(wav_sr) + " Hz)");
+    streamgen_log("load_loop_input: " + file.getFileName()
+        + " frames=" + juce::String(num_frames)
+        + " sr=" + juce::String(wav_sr));
+    return true;
+}
+
+void StreamGenProcessor::clear_loop_input()
+{
+    m_loop_active.store(false, std::memory_order_relaxed);
+    m_loop_display_name.clear();
+
+    std::lock_guard<std::mutex> lock(m_loop_mutex);
+    m_loop_audio.clear();
+    m_loop_length_samples = 0;
+    m_loop_native_sample_rate_hz.store(44100, std::memory_order_relaxed);
+
+    DBG("StreamGenProcessor: loop input cleared");
+}
+
+juce::String StreamGenProcessor::loop_input_display_name() const
+{
+    return m_loop_display_name;
+}
+
+void StreamGenProcessor::set_loop_input_active(bool active)
+{
+    if (active)
+    {
+        m_loop_start_sample.store(m_scheduler.absolute_sample_pos(), std::memory_order_relaxed);
+        m_loop_active.store(true, std::memory_order_relaxed);
+        streamgen_log("loop_input: activated at sample " + juce::String(m_scheduler.absolute_sample_pos()));
+    }
+    else
+    {
+        m_loop_active.store(false, std::memory_order_relaxed);
+        streamgen_log("loop_input: deactivated");
+    }
+}
+
+void StreamGenProcessor::mix_loop_input_into_ring_at(int num_samples, int64_t abs_block_start)
+{
+    std::unique_lock<std::mutex> lock(m_loop_mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return;
+
+    if (m_loop_length_samples <= 0)
+        return;
+
+    const float gain = loop_input_gain.load(std::memory_order_relaxed);
+    if (gain <= 0.0f)
+        return;
+
+    const int64_t loop_start = m_loop_start_sample.load(std::memory_order_relaxed);
+    const int dev_hz = effective_device_hz(m_current_sample_rate, m_constants.sample_rate);
+    const double loop_hz = static_cast<double>(
+        juce::jmax(1, m_loop_native_sample_rate_hz.load(std::memory_order_relaxed)));
+    const double ratio = loop_hz / static_cast<double>(dev_hz);
+    const int64_t loop_len = m_loop_length_samples;
+
+    for (int i = 0; i < num_samples; ++i)
+    {
+        const int64_t abs = abs_block_start + static_cast<int64_t>(i);
+        if (abs < loop_start)
+            continue;
+
+        const double offset_d = static_cast<double>(abs - loop_start) * ratio;
+        double file_d = std::fmod(offset_d, static_cast<double>(loop_len));
+        if (file_d < 0.0)
+            file_d += static_cast<double>(loop_len);
+        const int64_t fi = static_cast<int64_t>(std::floor(file_d));
+        const float s = m_loop_audio[static_cast<size_t>(juce::jlimit(
+            static_cast<int64_t>(0), loop_len - 1, fi))] * gain;
+
+        const int64_t ring_idx = absolute_to_ring_index(abs);
+        const size_t base = static_cast<size_t>(ring_idx * NUM_CHANNELS);
+        m_streamgen_audio_ring[base] += s;
+        m_streamgen_audio_ring[base + 1] += s;
+    }
 }
 
 bool StreamGenProcessor::load_warmup_audio(const juce::File& file, bool start_playback)

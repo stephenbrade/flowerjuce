@@ -1,4 +1,5 @@
 #include "sao_inference/WhaleRmsCqt.h"
+#include "sao_inference/WhaleLiveControls.h"
 #include "internal/WhaleStftKiss.h"
 
 #include <cnpy.h>
@@ -89,6 +90,18 @@ std::vector<float> whale_extract_rms_controls(
         else
             out[static_cast<size_t>(t)] = pad_tail_dbfs;
     }
+    return out;
+}
+
+std::vector<float> whale_extract_rms_a_weighted_16k(
+    const std::vector<float>& mono,
+    int sample_rate,
+    int latent_frames,
+    bool use_global_db_floor)
+{
+    internal::WhaleStftKissRfft stft_16k;
+    std::vector<float> out;
+    WhaleLiveControls::compute_rms_a_weighted_16k(stft_16k, mono, sample_rate, latent_frames, out, use_global_db_floor);
     return out;
 }
 

@@ -1,3 +1,4 @@
+#include "sao_inference/SoxrResample.h"
 #include "sao_inference/Tokenizer.h"
 #include "sao_inference/WhalePipeline.h"
 #include "sao_inference/ZenonPipelineConfig.h"
@@ -179,28 +180,12 @@ static std::vector<float> resample_planar_stereo(
     const std::vector<float>& in,
     int n_in,
     int sr_in,
-    int n_out,
+    int /*n_out*/,
     int sr_out)
 {
-    if (sr_in == sr_out && n_in == n_out)
+    if (sr_in == sr_out)
         return in;
-    std::vector<float> out(static_cast<size_t>(2 * n_out));
-    for (int ch = 0; ch < 2; ++ch) {
-        for (int j = 0; j < n_out; ++j) {
-            float xf = static_cast<float>(j) * static_cast<float>(sr_in) / static_cast<float>(sr_out);
-            int i0 = static_cast<int>(xf);
-            float f = xf - static_cast<float>(i0);
-            if (i0 >= n_in - 1) {
-                i0 = n_in - 1;
-                f = 0.0f;
-            }
-            int i1 = std::min(i0 + 1, n_in - 1);
-            float s0 = in[static_cast<size_t>(ch * n_in + i0)];
-            float s1 = in[static_cast<size_t>(ch * n_in + i1)];
-            out[static_cast<size_t>(ch * n_out + j)] = s0 * (1.0f - f) + s1 * f;
-        }
-    }
-    return out;
+    return sao::soxr_resample_planar(in, n_in, sr_in, sr_out, 2);
 }
 
 static std::string dirname_path(const std::string& p)

@@ -3,6 +3,7 @@
 #include "TimeRuler.h"
 #include "GenerationScheduler.h"
 #include "GenerationTimelineStore.h"
+#include "MidiNoteState.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -97,6 +98,30 @@ public:
     /// Total length of the loaded simulation file (in samples).
     std::atomic<int64_t> simulation_total_samples{0};
 
+    // --- Loop input ---
+
+    /// Load a WAV/AIFF/FLAC file as a looping audio layer mixed additively into the
+    /// `streamgen_audio` ring. Stored mono at native file rate; real-time rate conversion
+    /// uses the same fractional-index approach as simulation playback.
+    ///
+    /// Args:
+    ///     file: Audio file to load.
+    bool load_loop_input(const juce::File& file);
+
+    /// Clear the loop input buffer.
+    void clear_loop_input();
+
+    /// Short display name for the loaded loop input file (for UI). Empty if none.
+    juce::String loop_input_display_name() const;
+
+    /// Activate or deactivate loop input injection. When activated, records the current
+    /// `absolute_sample_pos` as the loop start; the loop repeats from that point onward.
+    /// When deactivated, the loop stops contributing to the ring.
+    void set_loop_input_active(bool active);
+
+    /// Linear gain applied to loop input samples before mixing into the streamgen_audio ring.
+    std::atomic<float> loop_input_gain{1.0f};
+
     // --- Warmup audio ---
 
     /// Load a WAV file as the **drum** warmup stem (Python `input_audio`-style inpaint prefix).
@@ -167,6 +192,9 @@ public:
     /// Whale modality: wall-clock scheduler, no musical quantize, delay ≈ one block (`96256` samples @ model rate).
     void apply_whale_live_scheduler_defaults();
 
+    /// SAOS self-forcing modality: hop = one block (`block_size * ds`), double-CFG defaults.
+    void apply_saos_live_scheduler_defaults();
+
     /// Write generated audio into the output ring buffer with overlap-add crossfade.
     /// Called from the worker thread.
     ///
@@ -225,6 +253,33 @@ public:
     const ModelConstants& constants() const { return m_constants; }
     int current_sample_rate() const { return m_current_sample_rate; }
 
+    // --- MIDI note state (for CQT augmentation) ---
+
+    MidiNoteState& midi_note_state() { return m_midi_note_state; }
+    const MidiNoteState& midi_note_state() const { return m_midi_note_state; }
+
+    /// MidiInputCallback that forwards note on/off to MidiNoteState.
+    class MidiCallback : public juce::MidiInputCallback {
+    public:
+        explicit MidiCallback(MidiNoteState& state) : m_state(state) {}
+
+        void handleIncomingMidiMessage(juce::MidiInput* /*source*/,
+                                       const juce::MidiMessage& message) override
+        {
+            if (message.isNoteOn())
+                m_state.note_on(message.getNoteNumber());
+            else if (message.isNoteOff())
+                m_state.note_off(message.getNoteNumber());
+            else if (message.isAllNotesOff() || message.isAllSoundOff())
+                m_state.all_notes_off();
+        }
+
+    private:
+        MidiNoteState& m_state;
+    };
+
+    MidiCallback& midi_callback() { return m_midi_callback; }
+
     /// Native sample rate of the loaded simulation WAV (Hz), for UI time/bar readouts.
     int simulation_file_native_sample_rate_hz() const;
 
@@ -261,6 +316,7 @@ private:
 
     void rebuild_click_impulses();
     void mix_click_track_into(float* left, float* right, int num_samples, int64_t block_start_sample);
+    void mix_loop_input_into_ring_at(int num_samples, int64_t abs_block_start);
 
     ModelConstants m_constants;
     std::unique_ptr<GenerationTimelineStore> m_timeline;
@@ -283,6 +339,15 @@ private:
     std::vector<float> m_drums_monitor_ring;
     /// Per ring frame: 0 = silence, 1 = warmup file, 2 = model from ring, 3 = loop-last hold snapshot. Audio thread only.
     std::vector<uint8_t> m_drums_origin_ring;
+
+    // Loop input (mono at native file rate; rate-converted on-the-fly like simulation)
+    std::mutex m_loop_mutex;
+    std::vector<float> m_loop_audio;
+    int64_t m_loop_length_samples = 0;
+    std::atomic<bool> m_loop_active{false};
+    std::atomic<int64_t> m_loop_start_sample{0};
+    std::atomic<int> m_loop_native_sample_rate_hz{44100};
+    juce::String m_loop_display_name;
 
     // Simulation file data (mono at native file rate). Phase keeps scrub offset vs timeline.
     std::mutex m_sim_mutex;
@@ -317,6 +382,9 @@ private:
     std::vector<float> m_whale_parity_control_mono_timeline;
 
     juce::AudioFormatManager m_format_manager;
+
+    MidiNoteState m_midi_note_state;
+    MidiCallback m_midi_callback{m_midi_note_state};
 };
 
 } // namespace streamgen

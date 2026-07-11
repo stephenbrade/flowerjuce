@@ -14,22 +14,27 @@ void GenerationStatusComponent::update(
     double last_latency_ms,
     int64_t last_job_id,
     bool worker_busy,
+    bool landing_late,
     const juce::String& source_label,
     const juce::String& last_land_timeline,
     bool drums_hold,
     const juce::String& inference_phase,
-    const juce::String& last_worker_error)
+    const juce::String& last_worker_error,
+    int rms_clipping_frames)
 {
     m_queue_depth = queue_depth;
     m_generation_count = generation_count;
     m_last_latency_ms = last_latency_ms;
     m_last_job_id = last_job_id;
     m_worker_busy = worker_busy;
+    m_landing_late = landing_late;
     m_source_label = source_label;
     m_last_land_timeline = last_land_timeline;
     m_drums_hold = drums_hold;
     m_inference_phase = inference_phase;
     m_last_worker_error = last_worker_error;
+    m_rms_clipping_frames = rms_clipping_frames;
+    ++m_flash_counter;
     repaint();
 }
 
@@ -80,6 +85,27 @@ void GenerationStatusComponent::paint(juce::Graphics& g)
 
     const juce::Colour busy_colour = m_worker_busy ? busy_on : idle_grey;
     draw_row("Worker:", m_worker_busy ? "BUSY" : "IDLE", busy_colour);
+
+    if (m_landing_late)
+    {
+        juce::Colour warn_red(0xffff3333);
+        g.setColour(warn_red);
+        g.fillRoundedRectangle(4.0f, static_cast<float>(y), static_cast<float>(w - 8), static_cast<float>(row_height), 4.0f);
+        g.setColour(juce::Colours::white);
+        g.drawText("TOO SLOW - increase Land Delay", 8, y, w - 16, row_height, juce::Justification::centred);
+        y += row_height + 2;
+    }
+
+    if (m_rms_clipping_frames > 0 && (m_flash_counter % 4) < 3)
+    {
+        juce::Colour warn_orange(0xffff8800);
+        g.setColour(warn_orange);
+        g.fillRoundedRectangle(4.0f, static_cast<float>(y), static_cast<float>(w - 8), static_cast<float>(row_height), 4.0f);
+        g.setColour(juce::Colours::white);
+        g.drawText("RMS CLIPPING: " + juce::String(m_rms_clipping_frames) + " frames at min/max",
+                   8, y, w - 16, row_height, juce::Justification::centred);
+        y += row_height + 2;
+    }
 
     draw_row("Phase:", m_inference_phase, phase_c);
 

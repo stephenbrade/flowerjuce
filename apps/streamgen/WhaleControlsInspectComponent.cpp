@@ -11,7 +11,9 @@ void WhaleControlsInspectComponent::update(
     bool used_rms_onnx,
     bool used_cqt_onnx,
     double rms_compute_ms,
-    double cqt_compute_ms)
+    double cqt_compute_ms,
+    const std::array<bool, 128>& midi_held_notes,
+    bool midi_cqt_augment)
 {
     m_job_id = job_id;
     m_rms = rms;
@@ -20,6 +22,8 @@ void WhaleControlsInspectComponent::update(
     m_used_cqt_onnx = used_cqt_onnx;
     m_rms_compute_ms = rms_compute_ms;
     m_cqt_compute_ms = cqt_compute_ms;
+    m_midi_held_notes = midi_held_notes;
+    m_midi_cqt_augment = midi_cqt_augment;
     repaint();
 }
 
@@ -46,14 +50,17 @@ void WhaleControlsInspectComponent::paint(juce::Graphics& g)
     g.setColour(juce::Colours::lightgreen.withAlpha(0.9f));
     g.drawText(stats, header, juce::Justification::centredRight);
 
+    const int midi_strip_h = 30;
     const int rms_h = std::max(40, bounds.getHeight() / 4);
     auto rms_area = bounds.removeFromTop(rms_h).reduced(4, 2);
     bounds.removeFromTop(6);
+    auto midi_area = bounds.removeFromBottom(midi_strip_h).reduced(4, 2);
     auto cqt_area = bounds.reduced(4, 2);
 
     g.setColour(juce::Colours::grey.withAlpha(0.5f));
     g.drawRect(rms_area);
     g.drawRect(cqt_area);
+    g.drawRect(midi_area);
 
     if (!m_rms.empty())
     {
@@ -82,7 +89,6 @@ void WhaleControlsInspectComponent::paint(juce::Graphics& g)
         {
             for (int y = 0; y < cqt_area.getHeight(); ++y)
             {
-                // Low bins at bottom.
                 const int bin = juce::jlimit(0, bins - 1, bins - 1 - (y * bins) / std::max(1, cqt_area.getHeight()));
                 for (int x = 0; x < cqt_area.getWidth(); ++x)
                 {
@@ -94,6 +100,39 @@ void WhaleControlsInspectComponent::paint(juce::Graphics& g)
                     g.setColour(juce::Colour(r, gch, b));
                     g.fillRect(cqt_area.getX() + x, cqt_area.getY() + y, 1, 1);
                 }
+            }
+        }
+    }
+
+    // --- MIDI piano roll strip ---
+    if (!m_midi_cqt_augment)
+    {
+        g.setColour(juce::Colours::grey.withAlpha(0.5f));
+        g.setFont(12.0f);
+        g.drawText("MIDI off", midi_area, juce::Justification::centred);
+    }
+    else
+    {
+        g.setColour(juce::Colours::white.withAlpha(0.7f));
+        g.setFont(11.0f);
+        g.drawText("MIDI held", midi_area.removeFromLeft(60), juce::Justification::centredLeft);
+
+        const int bins = 128;
+        const float bin_w = static_cast<float>(midi_area.getWidth()) / static_cast<float>(bins);
+        for (int i = 0; i < bins; ++i)
+        {
+            const float x = static_cast<float>(midi_area.getX()) + static_cast<float>(i) * bin_w;
+            if (m_midi_held_notes[static_cast<size_t>(i)])
+            {
+                g.setColour(juce::Colours::cyan);
+                g.fillRect(x, static_cast<float>(midi_area.getY()),
+                           std::max(bin_w, 1.0f), static_cast<float>(midi_area.getHeight()));
+            }
+            else
+            {
+                g.setColour(juce::Colour(30, 30, 50));
+                g.fillRect(x, static_cast<float>(midi_area.getY()),
+                           std::max(bin_w, 1.0f), static_cast<float>(midi_area.getHeight()));
             }
         }
     }

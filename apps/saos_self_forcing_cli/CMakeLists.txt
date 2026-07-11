@@ -1,0 +1,4 @@
+add_executable(saos_self_forcing_cli Main.cpp)
+target_link_libraries(saos_self_forcing_cli PRIVATE sao_inference cnpy-static)
+target_include_directories(saos_self_forcing_cli PRIVATE "${SAO_CNPY_SOURCE_DIR}")
+target_compile_features(saos_self_forcing_cli PRIVATE cxx_std_17)

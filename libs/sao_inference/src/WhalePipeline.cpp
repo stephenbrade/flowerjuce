@@ -31,6 +31,10 @@ static double elapsed_ms(Clock::time_point start)
 /// `generate_diffusion_cond_blockar_test` defaults (whale_inference.py).
 constexpr int kBlockSizeAudio = 96256;
 constexpr int kArGenerationLatent = 255;
+/// Live `generate_single_block`: VAE decodes this many trailing latent frames from the
+/// DiT output (not only the 47 novel frames), then we slice audio for the novel block.
+/// Gives more temporal context than 47-only decode without full-window cost.
+constexpr int kWhaleSingleBlockVaeDecodeTailLatents = 100;
 
 static void slice_control_window(
     const float* full,
@@ -241,7 +245,8 @@ std::vector<float> WhalePipeline::generate(
             m_config.sample_rate,
             ds,
             T_full,
-            whale_native_cqt_bases);
+            whale_native_cqt_bases,
+            m_config.cqt_top_k);
         if (v.size() == static_cast<size_t>(128 * T_full))
             cqt_full = std::move(v);
         else
@@ -763,11 +768,10 @@ std::vector<float> WhalePipeline::generate_single_block(
     m_timing.pipeline_block_bookkeep_ms = elapsed_ms(t_bookkeep);
 
     // --- VAE decode ---
-    // SAO_WHALE_FULL_VAE_DECODE=1 : decode the entire 255-frame sampled window so
-    // the Oobleck VAE's dilated convolutions get prefix context, then slice out the
-    // novel tail audio.  ~5x slower but avoids edge artifacts from the receptive
-    // field exceeding 47 frames at the lowest decoder resolution.
-    // Default (off): decode only the 47 novel latents (faster, may have boundary artifacts).
+    // SAO_WHALE_FULL_VAE_DECODE=1 : decode the entire W-frame sampled window, then slice
+    // the novel-tail audio (~5x slower than tail decode; maximum context).
+    // Default: decode the last kWhaleSingleBlockVaeDecodeTailLatents frames of `sampled`,
+    // then slice the audio segment aligned to the novel block (same length as 47*ds).
     t0 = Clock::now();
     std::vector<float> audio;
     if (m_full_vae_decode) {
@@ -782,7 +786,34 @@ std::vector<float> WhalePipeline::generate_single_block(
                     full_audio[static_cast<size_t>(ch * full_per_ch + novel_audio_start + i)];
         }
     } else {
-        audio = m_vae_decoder->decode(novel_latents, block_latent);
+        const int decode_span = std::min(std::max(kWhaleSingleBlockVaeDecodeTailLatents, block_latent), W);
+        const int decode_start_t = W - decode_span;
+        const int novel_start_in_chunk = prefix_latent - decode_start_t;
+        if (novel_start_in_chunk < 0 || novel_start_in_chunk + block_latent > decode_span) {
+            std::cerr << "[WhalePipeline] single_block: tail decode span " << decode_span
+                      << " cannot cover novel block — falling back to " << block_latent
+                      << "-latent decode" << std::endl;
+            audio = m_vae_decoder->decode(novel_latents, block_latent);
+        } else {
+            std::vector<float> lat_tail(static_cast<size_t>(C * decode_span));
+            for (int c = 0; c < C; ++c) {
+                for (int t = 0; t < decode_span; ++t) {
+                    lat_tail[static_cast<size_t>(c * decode_span + t)] =
+                        sampled[static_cast<size_t>(c * W + decode_start_t + t)];
+                }
+            }
+            auto tail_audio = m_vae_decoder->decode(lat_tail, decode_span);
+            const int novel_audio_len = block_latent * ds;
+            const int chunk_per_ch = decode_span * ds;
+            audio.resize(static_cast<size_t>(2 * novel_audio_len));
+            const int slice_start = novel_start_in_chunk * ds;
+            for (int ch = 0; ch < 2; ++ch) {
+                for (int i = 0; i < novel_audio_len; ++i) {
+                    audio[static_cast<size_t>(ch * novel_audio_len + i)] =
+                        tail_audio[static_cast<size_t>(ch * chunk_per_ch + slice_start + i)];
+                }
+            }
+        }
     }
     m_timing.vae_decode_ms = elapsed_ms(t0);
 

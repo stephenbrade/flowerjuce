@@ -33,6 +33,21 @@ MixerComponent::MixerComponent()
             on_drums_gain_changed(static_cast<float>(m_drums_slider.getValue()));
     };
     addAndMakeVisible(m_drums_slider);
+
+    m_loop_input_label.setText("Loop", juce::dontSendNotification);
+    m_loop_input_label.setJustificationType(juce::Justification::centred);
+    addAndMakeVisible(m_loop_input_label);
+
+    m_loop_input_slider.setSliderStyle(juce::Slider::LinearVertical);
+    m_loop_input_slider.setRange(0.0, 2.0, 0.01);
+    m_loop_input_slider.setValue(1.0);
+    m_loop_input_slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 32);
+    m_loop_input_slider.onValueChange = [this]()
+    {
+        if (on_loop_input_gain_changed)
+            on_loop_input_gain_changed(static_cast<float>(m_loop_input_slider.getValue()));
+    };
+    addAndMakeVisible(m_loop_input_slider);
 }
 
 void MixerComponent::paint(juce::Graphics& g)
@@ -49,18 +64,27 @@ void MixerComponent::resized()
     auto bounds = getLocalBounds().reduced(2);
     bounds.removeFromTop(36);
 
-    const int fader_width = bounds.getWidth() / 2;
-
-    auto left = bounds.removeFromLeft(fader_width);
-    auto right = bounds;
-
+    const int num_faders = 3;
+    const int fader_width = bounds.getWidth() / num_faders;
     const int label_height = 32;
 
-    m_streamgen_audio_label.setBounds(left.removeFromTop(label_height));
-    m_streamgen_audio_slider.setBounds(left);
+    auto col_streamgen = bounds.removeFromLeft(fader_width);
+    auto col_drums = bounds.removeFromLeft(fader_width);
+    auto col_loop = bounds;
 
-    m_drums_label.setBounds(right.removeFromTop(label_height));
-    m_drums_slider.setBounds(right);
+    m_streamgen_audio_label.setBounds(col_streamgen.removeFromTop(label_height));
+    m_streamgen_audio_slider.setBounds(col_streamgen);
+
+    m_drums_label.setBounds(col_drums.removeFromTop(label_height));
+    m_drums_slider.setBounds(col_drums);
+
+    m_loop_input_label.setBounds(col_loop.removeFromTop(label_height));
+    m_loop_input_slider.setBounds(col_loop);
+}
+
+void MixerComponent::set_drums_gain(float value)
+{
+    m_drums_slider.setValue(static_cast<double>(value), juce::sendNotificationSync);
 }
 
 } // namespace streamgen

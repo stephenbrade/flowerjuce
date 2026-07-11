@@ -71,6 +71,17 @@ public:
         std::vector<float>& cqt_out,
         Diagnostics* diagnostics = nullptr);
 
+    /// A-weighted RMS matching Python ``a_weighted_gpu`` from training:
+    /// resample to 16 kHz, STFT(1024, 160), power→dB, A-weight in dB domain, mean.
+    /// Produces values in ~[-100, -10] range for typical audio.
+    static void compute_rms_a_weighted_16k(
+        internal::WhaleStftKissRfft& stft_16k,
+        const std::vector<float>& mono_model_sr,
+        int model_sr,
+        int latent_frames,
+        std::vector<float>& rms_dbfs_out,
+        bool use_global_db_floor = true);
+
 private:
     WhaleControlsOnnxModels m_onnx;
     std::unique_ptr<WhaleNativeCqtContext> m_native_cqt;
@@ -84,6 +95,8 @@ private:
         int hop_length,
         int latent_frames,
         std::vector<float>& rms_dbfs_out);
+
+    std::unique_ptr<internal::WhaleStftKissRfft> m_stft_16k;
 
     static void compute_cqt_cpu_kiss(
         internal::WhaleStftKissRfft& stft,

@@ -14,6 +14,10 @@
 
 #include <onnxruntime_cxx_api.h>
 
+extern "C" {
+#include <soxr.h>
+}
+
 namespace sao {
 
 namespace {
@@ -160,6 +164,185 @@ void WhaleLiveControls::compute_rms_cpu_kiss(
         }
         const float rms = std::sqrt(sum_sq / static_cast<float>(spec_bins > 0 ? spec_bins : 1));
         rms_dbfs_out[static_cast<size_t>(fi)] = 20.0f * std::log10(rms + 1e-8f);
+    }
+}
+
+void WhaleLiveControls::compute_rms_a_weighted_16k(
+    internal::WhaleStftKissRfft& stft_16k,
+    const std::vector<float>& mono_model_sr,
+    int model_sr,
+    int latent_frames,
+    std::vector<float>& rms_dbfs_out,
+    bool use_global_db_floor)
+{
+    constexpr int kTargetSR = 16000;
+    constexpr int kNfft = 1024;
+    constexpr int kHop = 160;
+    constexpr int kBins = kNfft / 2 + 1; // 513
+    constexpr float kMinDB = -100.0f;
+
+    rms_dbfs_out.assign(static_cast<size_t>(latent_frames), kMinDB);
+
+    if (mono_model_sr.empty() || model_sr <= 0)
+        return;
+
+    // --- Resample to 16 kHz ---
+    std::vector<float> mono_16k;
+    if (model_sr == kTargetSR)
+    {
+        mono_16k = mono_model_sr;
+    }
+    else
+    {
+        const double ratio = static_cast<double>(kTargetSR) / static_cast<double>(model_sr);
+        const size_t out_len = static_cast<size_t>(
+            std::ceil(static_cast<double>(mono_model_sr.size()) * ratio));
+        mono_16k.resize(out_len);
+        size_t odone = 0;
+        soxr_io_spec_t io_spec;
+        io_spec.itype = SOXR_FLOAT32_I;
+        io_spec.otype = SOXR_FLOAT32_I;
+        io_spec.scale = 1.0;
+        io_spec.e = nullptr;
+        io_spec.flags = 0;
+        soxr_quality_spec_t q_spec = soxr_quality_spec(SOXR_HQ, 0);
+        soxr_error_t err = soxr_oneshot(
+            static_cast<double>(model_sr),
+            static_cast<double>(kTargetSR),
+            1u,
+            mono_model_sr.data(),
+            mono_model_sr.size(),
+            nullptr,
+            mono_16k.data(),
+            out_len,
+            &odone,
+            &io_spec,
+            &q_spec,
+            nullptr);
+        if (err != nullptr)
+        {
+            std::cerr << "[compute_rms_a_weighted_16k] soxr resample failed: "
+                      << soxr_strerror(err) << std::endl;
+            return;
+        }
+        mono_16k.resize(odone);
+    }
+
+    if (mono_16k.empty())
+        return;
+
+    // --- Prepare 16kHz STFT (if not already) ---
+    if (!stft_16k.prepare(kNfft, kTargetSR))
+    {
+        std::cerr << "[compute_rms_a_weighted_16k] STFT prepare failed\n";
+        return;
+    }
+
+    // --- Precompute A-weighting curve in dB (librosa-compatible) ---
+    // Python: freqs = librosa.fft_frequencies(sr=16000, n_fft=1024)
+    //         a_weight = librosa.A_weighting(freqs) - REF_DB
+    // REF_DB = 20
+    static std::vector<float> a_weight_db;
+    if (a_weight_db.empty())
+    {
+        a_weight_db.resize(kBins);
+        for (int k = 0; k < kBins; ++k)
+        {
+            const float f = static_cast<float>(k) * static_cast<float>(kTargetSR)
+                            / static_cast<float>(kNfft);
+            float f2 = f * f;
+            if (f2 < 1e-8f) f2 = 1e-8f;
+            float f4 = f2 * f2;
+            // A-weighting transfer function (IEC 61672-1)
+            float num = 12194.0f * 12194.0f * f4;
+            float den = (f2 + 20.6f * 20.6f)
+                      * std::sqrt((f2 + 107.7f * 107.7f) * (f2 + 737.9f * 737.9f))
+                      * (f2 + 12194.0f * 12194.0f);
+            float ra = (den > 0.0f) ? (num / den) : 0.0f;
+            // Normalize to 0 dB at 1kHz
+            constexpr float f1k = 1000.0f;
+            constexpr float f1k2 = f1k * f1k;
+            constexpr float f1k4 = f1k2 * f1k2;
+            constexpr float ra_1k_num = 12194.0f * 12194.0f * f1k4;
+            const float ra_1k_den = (f1k2 + 20.6f * 20.6f)
+                * std::sqrt((f1k2 + 107.7f * 107.7f) * (f1k2 + 737.9f * 737.9f))
+                * (f1k2 + 12194.0f * 12194.0f);
+            const float ra_1k = ra_1k_num / ra_1k_den;
+            float ra_norm = (ra_1k > 0.0f) ? (ra / ra_1k) : 0.0f;
+            // Convert to dB and subtract REF_DB=20
+            float db_val = (ra_norm > 0.0f) ? (20.0f * std::log10(ra_norm)) : kMinDB;
+            a_weight_db[static_cast<size_t>(k)] = db_val - 20.0f;
+        }
+    }
+
+    // --- Center-padded STFT (center=True) ---
+    const int pad = kNfft / 2;
+    const int padded_len = static_cast<int>(mono_16k.size()) + 2 * pad;
+    std::vector<float> padded(static_cast<size_t>(padded_len), 0.0f);
+    std::memcpy(padded.data() + pad, mono_16k.data(), mono_16k.size() * sizeof(float));
+
+    const int n_frames_fine = (padded_len >= kNfft) ? (1 + (padded_len - kNfft) / kHop) : 0;
+    if (n_frames_fine <= 0)
+        return;
+
+    // --- STFT frames → power → dB → A-weight → mean ---
+    std::vector<float> td(kNfft);
+    std::vector<float> fc(static_cast<size_t>(kBins) * 2u);
+    std::vector<float> mag(kBins);
+    std::vector<float> frame_db(n_frames_fine);
+
+    float global_max_db = -std::numeric_limits<float>::infinity();
+
+    // First pass: compute power dB per bin per frame, find global max
+    // (Python clips db to max-80 globally, so we need two passes)
+    std::vector<float> all_power_db(static_cast<size_t>(n_frames_fine) * kBins);
+
+    for (int fi = 0; fi < n_frames_fine; ++fi)
+    {
+        const int base = fi * kHop;
+        stft_16k.frame_magnitudes(padded.data(), padded_len, base, mag.data(), td.data(), fc.data());
+        for (int k = 0; k < kBins; ++k)
+        {
+            float power = mag[static_cast<size_t>(k)] * mag[static_cast<size_t>(k)];
+            float db = 10.0f * std::log10(std::max(1e-10f, power));
+            all_power_db[static_cast<size_t>(fi) * kBins + static_cast<size_t>(k)] = db;
+            if (db > global_max_db) global_max_db = db;
+        }
+    }
+
+    // Second pass: optionally clip to global-max-80dB floor, A-weight, clamp, mean across bins
+    const float clip_floor = global_max_db - 80.0f;
+    for (int fi = 0; fi < n_frames_fine; ++fi)
+    {
+        float sum = 0.0f;
+        for (int k = 0; k < kBins; ++k)
+        {
+            float db = all_power_db[static_cast<size_t>(fi) * kBins + static_cast<size_t>(k)];
+            if (use_global_db_floor)
+                db = std::max(db, clip_floor);
+            float weighted = db + a_weight_db[static_cast<size_t>(k)];
+            weighted = std::max(weighted, kMinDB);
+            sum += weighted;
+        }
+        frame_db[static_cast<size_t>(fi)] = sum / static_cast<float>(kBins);
+    }
+
+    // --- Linear interpolation from fine frames to latent_frames ---
+    if (latent_frames == 1)
+    {
+        rms_dbfs_out[0] = frame_db[0];
+        return;
+    }
+    for (int t = 0; t < latent_frames; ++t)
+    {
+        float src_pos = static_cast<float>(t) * static_cast<float>(n_frames_fine - 1)
+                        / static_cast<float>(latent_frames - 1);
+        int i0 = static_cast<int>(std::floor(src_pos));
+        int i1 = std::min(i0 + 1, n_frames_fine - 1);
+        float frac = src_pos - static_cast<float>(i0);
+        rms_dbfs_out[static_cast<size_t>(t)] =
+            frame_db[static_cast<size_t>(i0)] * (1.0f - frac)
+            + frame_db[static_cast<size_t>(i1)] * frac;
     }
 }
 
@@ -365,18 +548,28 @@ void WhaleLiveControls::compute(
         diagnostics->cpu_fused_stft_only_ms = 0.0;
     }
 
-    // --- RMS fallback (Kiss CPU) ---
+    // --- RMS fallback ---
     if (!ok_rms)
     {
-        if (!ensure_stft(m_stft, ds, config.sample_rate))
-        {
-            std::cerr << "[WhaleLiveControls] Kiss STFT prepare failed (RMS)\n";
-            rms_out.clear();
-            cqt_out.clear();
-            return;
-        }
         const auto t_cpu = Clock::now();
-        compute_rms_cpu_kiss(*m_stft, mono, ds, T, rms_out);
+        const bool use_16k_path = (config.block_size > 0);
+        if (use_16k_path)
+        {
+            if (!m_stft_16k)
+                m_stft_16k = std::make_unique<internal::WhaleStftKissRfft>();
+            compute_rms_a_weighted_16k(*m_stft_16k, mono, config.sample_rate, T, rms_out, config.rms_use_global_db_floor);
+        }
+        else
+        {
+            if (!ensure_stft(m_stft, ds, config.sample_rate))
+            {
+                std::cerr << "[WhaleLiveControls] Kiss STFT prepare failed (RMS)\n";
+                rms_out.clear();
+                cqt_out.clear();
+                return;
+            }
+            compute_rms_cpu_kiss(*m_stft, mono, ds, T, rms_out);
+        }
         if (diagnostics != nullptr)
             diagnostics->rms_compute_ms = dur_rms_try + elapsed_ms(t_cpu);
     }
@@ -390,7 +583,8 @@ void WhaleLiveControls::compute(
         if (m_native_cqt)
         {
             const auto t_nat = Clock::now();
-            cqt_out = m_native_cqt->compute(mono, config.sample_rate, ds, T);
+            const int top_k = std::max(1, std::min(config.cqt_top_k, 128));
+            cqt_out = m_native_cqt->compute(mono, config.sample_rate, ds, T, top_k);
             const double dur_nat = elapsed_ms(t_nat);
             if (static_cast<int>(cqt_out.size()) == 128 * T)
             {
@@ -415,8 +609,9 @@ void WhaleLiveControls::compute(
                 cqt_out.clear();
                 return;
             }
+            const int top_k = std::max(1, std::min(config.cqt_top_k, 128));
             const auto t_cpu = Clock::now();
-            compute_cqt_cpu_kiss(*m_stft, mono, ds, T, 128, 4, cqt_out);
+            compute_cqt_cpu_kiss(*m_stft, mono, ds, T, 128, top_k, cqt_out);
             if (diagnostics != nullptr)
                 diagnostics->cqt_compute_ms = dur_cqt_try + elapsed_ms(t_cpu);
         }

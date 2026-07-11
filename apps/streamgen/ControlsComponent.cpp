@@ -294,6 +294,21 @@ ControlsComponent::ControlsComponent()
     };
     addAndMakeVisible(m_cfg_slider);
 
+    m_input_add_cfg_label.setText("Input CFG:", juce::dontSendNotification);
+    addAndMakeVisible(m_input_add_cfg_label);
+
+    m_input_add_cfg_slider.setRange(0.0, 15.0, 0.5);
+    m_input_add_cfg_slider.setValue(2.0);
+    m_input_add_cfg_slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 80, 40);
+    m_input_add_cfg_slider.onValueChange = [this]()
+    {
+        if (on_input_add_cfg_changed)
+            on_input_add_cfg_changed(static_cast<float>(m_input_add_cfg_slider.getValue()));
+    };
+    addAndMakeVisible(m_input_add_cfg_slider);
+    m_input_add_cfg_label.setVisible(false);
+    m_input_add_cfg_slider.setVisible(false);
+
     m_crossfade_label.setText("Crossfade:", juce::dontSendNotification);
     addAndMakeVisible(m_crossfade_label);
 
@@ -309,11 +324,71 @@ ControlsComponent::ControlsComponent()
     };
     addAndMakeVisible(m_crossfade_slider);
 
+    m_median_filter_label.setText("Median Filt:", juce::dontSendNotification);
+    addAndMakeVisible(m_median_filter_label);
+    m_median_filter_combo.addItem("Off (1)", 1);
+    m_median_filter_combo.addItem("3", 3);
+    m_median_filter_combo.addItem("5", 5);
+    m_median_filter_combo.addItem("7", 7);
+    m_median_filter_combo.setSelectedId(7, juce::dontSendNotification);
+    m_median_filter_combo.onChange = [this]()
+    {
+        if (on_median_filter_changed)
+            on_median_filter_changed(m_median_filter_combo.getSelectedId());
+    };
+    addAndMakeVisible(m_median_filter_combo);
+
+    m_cqt_topk_label.setText("CQT top-k:", juce::dontSendNotification);
+    addAndMakeVisible(m_cqt_topk_label);
+    m_cqt_topk_combo.addItem("1", 1);
+    m_cqt_topk_combo.addItem("2", 2);
+    m_cqt_topk_combo.addItem("4", 4);
+    m_cqt_topk_combo.addItem("8", 8);
+    m_cqt_topk_combo.setSelectedId(4, juce::dontSendNotification);
+    m_cqt_topk_combo.onChange = [this]()
+    {
+        if (on_cqt_top_k_changed)
+            on_cqt_top_k_changed(m_cqt_topk_combo.getSelectedId());
+    };
+    addAndMakeVisible(m_cqt_topk_combo);
+
+    m_midi_cqt_toggle.setToggleState(false, juce::dontSendNotification);
+    m_midi_cqt_toggle.onClick = [this]()
+    {
+        if (on_midi_cqt_augment_changed)
+            on_midi_cqt_augment_changed(m_midi_cqt_toggle.getToggleState());
+    };
+    addAndMakeVisible(m_midi_cqt_toggle);
+
+    m_midi_device_label.setText("MIDI in:", juce::dontSendNotification);
+    addAndMakeVisible(m_midi_device_label);
+    m_midi_device_combo.addItem("None", 1);
+    m_midi_device_combo.setSelectedId(1, juce::dontSendNotification);
+    m_midi_device_combo.onChange = [this]()
+    {
+        if (on_midi_device_changed)
+        {
+            const int sel = m_midi_device_combo.getSelectedId();
+            const int idx = sel - 2;
+            juce::String device_id;
+            if (idx >= 0 && idx < m_midi_device_ids.size())
+                device_id = m_midi_device_ids[idx];
+            on_midi_device_changed(device_id);
+        }
+    };
+    addAndMakeVisible(m_midi_device_combo);
+
+    m_midi_scan_button.onClick = [this]() { refresh_midi_devices(); };
+    addAndMakeVisible(m_midi_scan_button);
+
     m_pipeline_modality_label.setText("Pipeline", juce::dontSendNotification);
     addAndMakeVisible(m_pipeline_modality_label);
     m_pipeline_modality_combo.addItem("Zenon (inpaint)", 1);
     m_pipeline_modality_combo.addItem("Whale (block-AR)", 2);
     m_pipeline_modality_combo.addItem("FSD50K (block-AR)", 3);
+    m_pipeline_modality_combo.addItem("SAOS Self-Forcing", 4);
+    m_pipeline_modality_combo.addItem("Enc-Dec 192 (block-AR)", 5);
+    m_pipeline_modality_combo.addItem("Enc-Dec 230 (block-AR)", 6);
     m_pipeline_modality_combo.setSelectedId(1, juce::dontSendNotification);
     m_pipeline_modality_combo.onChange = [this]()
     {
@@ -336,6 +411,14 @@ ControlsComponent::ControlsComponent()
             on_warmup_audio_route_toggled(m_warmup_audio_route_toggle.getToggleState());
     };
     addAndMakeVisible(m_warmup_audio_route_toggle);
+
+    LayerCakeLookAndFeel::setControlButtonType(m_loop_input_button, LayerCakeLookAndFeel::ControlButtonType::Preset);
+    m_loop_input_button.onClick = [this]()
+    {
+        if (on_loop_input_clicked)
+            on_loop_input_clicked();
+    };
+    addAndMakeVisible(m_loop_input_button);
 
     m_loop_last_gen_toggle.setToggleState(true, juce::dontSendNotification);
     m_loop_last_gen_toggle.onClick = [this]()
@@ -452,7 +535,7 @@ void ControlsComponent::set_whale_cfg_steps_defaults(bool whale_mode)
         m_cfg_label.setText("CFG (locked):", juce::dontSendNotification);
         m_cfg_slider.setValue(1.0, juce::dontSendNotification);
         m_cfg_slider.setEnabled(false);
-        m_steps_slider.setValue(20.0, juce::dontSendNotification);
+        m_steps_slider.setValue(50.0, juce::dontSendNotification);
 
         // Whale block size is fixed at 2048 * 47 = 96256 samples; lock the hop slider so
         // it cannot be accidentally dragged to a mismatched value.
@@ -469,6 +552,34 @@ void ControlsComponent::set_whale_cfg_steps_defaults(bool whale_mode)
         m_hop_label.setText("Hop (s):", juce::dontSendNotification);
         m_hop_slider.setEnabled(true);
     }
+    repaint();
+}
+
+void ControlsComponent::set_saos_cfg_steps_defaults(bool saos_mode)
+{
+    m_input_add_cfg_label.setVisible(saos_mode);
+    m_input_add_cfg_slider.setVisible(saos_mode);
+
+    if (saos_mode)
+    {
+        m_cfg_label.setText("Text CFG:", juce::dontSendNotification);
+        m_cfg_slider.setEnabled(true);
+        m_cfg_slider.setValue(12.0, juce::dontSendNotification);
+        m_input_add_cfg_slider.setValue(2.0, juce::dontSendNotification);
+        m_steps_slider.setValue(6.0, juce::dontSendNotification);
+
+        m_hop_label.setText("Hop (locked):", juce::dontSendNotification);
+        m_hop_slider.setEnabled(false);
+
+        m_crossfade_label.setVisible(false);
+        m_crossfade_slider.setVisible(false);
+    }
+    else
+    {
+        m_crossfade_label.setVisible(true);
+        m_crossfade_slider.setVisible(true);
+    }
+    resized();
     repaint();
 }
 
@@ -522,7 +633,60 @@ void ControlsComponent::paint(juce::Graphics& g)
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
 }
 
-void ControlsComponent::sync_time_mode_from_scheduler(const GenerationScheduler& sched, bool loop_last_generation_enabled)
+void ControlsComponent::sync_inference_controls_from_scheduler(GenerationScheduler& sched)
+{
+    int med_id = sched.median_filter_size.load(std::memory_order_relaxed);
+    if (med_id != 1 && med_id != 3 && med_id != 5 && med_id != 7)
+        med_id = 7;
+    m_median_filter_combo.setSelectedId(med_id, juce::dontSendNotification);
+
+    int k = sched.cqt_top_k.load(std::memory_order_relaxed);
+    if (k != 1 && k != 2 && k != 4 && k != 8)
+    {
+        k = 4;
+        sched.cqt_top_k.store(4, std::memory_order_relaxed);
+    }
+    m_cqt_topk_combo.setSelectedId(k, juce::dontSendNotification);
+
+    m_midi_cqt_toggle.setToggleState(
+        sched.midi_cqt_augment.load(std::memory_order_relaxed),
+        juce::dontSendNotification);
+}
+
+void ControlsComponent::refresh_midi_devices()
+{
+    const auto devices = juce::MidiInput::getAvailableDevices();
+    DBG("refresh_midi_devices: found " + juce::String(devices.size()) + " device(s)");
+    for (int i = 0; i < devices.size(); ++i)
+        DBG("  MIDI device [" + juce::String(i) + "] name=\"" + devices[i].name
+            + "\" id=\"" + devices[i].identifier + "\"");
+
+    const int prev_sel = m_midi_device_combo.getSelectedId();
+    juce::String prev_device_id;
+    {
+        const int idx = prev_sel - 2;
+        if (idx >= 0 && idx < m_midi_device_ids.size())
+            prev_device_id = m_midi_device_ids[idx];
+    }
+
+    m_midi_device_combo.clear(juce::dontSendNotification);
+    m_midi_device_ids.clear();
+    m_midi_device_combo.addItem("None", 1);
+
+    int restore_id = 1;
+    for (int i = 0; i < devices.size(); ++i)
+    {
+        const int item_id = i + 2;
+        m_midi_device_combo.addItem(devices[i].name, item_id);
+        m_midi_device_ids.add(devices[i].identifier);
+        if (devices[i].identifier == prev_device_id)
+            restore_id = item_id;
+    }
+
+    m_midi_device_combo.setSelectedId(restore_id, juce::dontSendNotification);
+}
+
+void ControlsComponent::sync_time_mode_from_scheduler(GenerationScheduler& sched, bool loop_last_generation_enabled)
 {
     const bool musical = sched.musical_time_enabled.load(std::memory_order_relaxed);
     m_musical_time_toggle.setToggleState(musical, juce::dontSendNotification);
@@ -549,12 +713,18 @@ void ControlsComponent::sync_time_mode_from_scheduler(const GenerationScheduler&
     m_loop_last_gen_toggle.setToggleState(loop_last_generation_enabled, juce::dontSendNotification);
 
     sync_hop_delay_controls_from_scheduler(sched);
+    sync_inference_controls_from_scheduler(sched);
     refresh_musical_hop_delay_visibility();
 }
 
 void ControlsComponent::set_loop_last_generation_toggle(bool on, juce::NotificationType notification)
 {
     m_loop_last_gen_toggle.setToggleState(on, notification);
+}
+
+void ControlsComponent::set_inspect_controls_toggle(bool on, juce::NotificationType notification)
+{
+    m_inspect_controls_toggle.setToggleState(on, notification);
 }
 
 void ControlsComponent::sync_hop_delay_controls_from_scheduler(const GenerationScheduler& sched)
@@ -567,9 +737,10 @@ void ControlsComponent::sync_hop_delay_controls_from_scheduler(const GenerationS
     }
     else
     {
-        m_hop_slider.setRange(0.5, 15.0, 0.1);
-        m_hop_slider.setValue(static_cast<double>(sched.hop_seconds.load(std::memory_order_relaxed)),
-                              juce::dontSendNotification);
+        const double hop_val = static_cast<double>(sched.hop_seconds.load(std::memory_order_relaxed));
+        const double hop_min = juce::jmin(0.5, hop_val);
+        m_hop_slider.setRange(hop_min, 15.0, 0.1);
+        m_hop_slider.setValue(hop_val, juce::dontSendNotification);
         m_schedule_delay_slider.setRange(0.0, 30.0, 0.25);
         m_schedule_delay_slider.setValue(
             static_cast<double>(sched.schedule_delay_seconds.load(std::memory_order_relaxed)),
@@ -676,8 +847,33 @@ void ControlsComponent::layout_inference_rows(juce::Rectangle<int> inner)
     auto xfade_half = row2;
     m_cfg_label.setBounds(cfg_half.removeFromLeft(lbl));
     m_cfg_slider.setBounds(cfg_half);
-    m_crossfade_label.setBounds(xfade_half.removeFromLeft(lbl));
-    m_crossfade_slider.setBounds(xfade_half);
+    if (m_input_add_cfg_slider.isVisible())
+    {
+        m_input_add_cfg_label.setBounds(xfade_half.removeFromLeft(lbl));
+        m_input_add_cfg_slider.setBounds(xfade_half);
+    }
+    else
+    {
+        m_crossfade_label.setBounds(xfade_half.removeFromLeft(lbl));
+        m_crossfade_slider.setBounds(xfade_half);
+    }
+
+    inner.removeFromTop(spacing);
+    auto row3 = inner.removeFromTop(row_h);
+    m_median_filter_label.setBounds(row3.removeFromLeft(lbl));
+    m_median_filter_combo.setBounds(row3.removeFromLeft(100));
+    row3.removeFromLeft(12);
+    m_cqt_topk_label.setBounds(row3.removeFromLeft(90));
+    m_cqt_topk_combo.setBounds(row3.removeFromLeft(72));
+
+    inner.removeFromTop(spacing);
+    auto row4 = inner.removeFromTop(row_h);
+    m_midi_cqt_toggle.setBounds(row4.removeFromLeft(120));
+    row4.removeFromLeft(12);
+    m_midi_device_label.setBounds(row4.removeFromLeft(72));
+    m_midi_device_combo.setBounds(row4.removeFromLeft(220));
+    row4.removeFromLeft(8);
+    m_midi_scan_button.setBounds(row4.removeFromLeft(60));
 }
 
 void ControlsComponent::layout_session_rows(juce::Rectangle<int> inner)
@@ -707,9 +903,13 @@ void ControlsComponent::layout_session_rows(juce::Rectangle<int> inner)
 
     inner.removeFromTop(spacing);
     row = inner.removeFromTop(row_h);
-    m_reset_button.setBounds(row.removeFromLeft(176));
+    // Reset first so it stays visible when the row is narrow; export uses remaining width.
+    constexpr int reset_w = 176;
+    m_reset_button.setBounds(row.removeFromLeft(reset_w));
     row.removeFromLeft(spacing);
-    m_export_streamgen_ring_button.setBounds(row.removeFromLeft(400));
+    m_loop_input_button.setBounds(row.removeFromLeft(btn_w));
+    row.removeFromLeft(spacing);
+    m_export_streamgen_ring_button.setBounds(row);
 }
 
 void ControlsComponent::resized()
@@ -727,8 +927,9 @@ void ControlsComponent::resized()
 
     const int prompt_block = group_inset_top + 36 + 8 + k_prompt_editor_min_height + group_inset_bottom;
     const int musical_block = group_inset_top + row_h + row_spacing + row_h + row_spacing + row_h + group_inset_bottom;
+    // Five inference rows: pipeline | keep/steps | cfg/crossfade | median + CQT top-k | MIDI toggle + device.
     const int inference_block = group_inset_top + row_h + row_spacing + row_h + row_spacing + row_h
-        + group_inset_bottom;
+        + row_spacing + row_h + row_spacing + row_h + group_inset_bottom;
     const int session_block = group_inset_top + row_h + row_spacing + row_h + group_inset_bottom;
     const int grid_row_height = juce::jmax(musical_block, inference_block);
 

@@ -219,13 +219,14 @@ static void apply_topk_rows(
 {
     std::vector<float> row(static_cast<size_t>(n_bins));
     std::vector<int> idx(static_cast<size_t>(n_bins));
+    const int kk = std::max(1, std::min(top_k, n_bins));
     for (int t = 0; t < n_frames; ++t) {
         float* rowp = mag + t * n_bins;
         std::iota(idx.begin(), idx.end(), 0);
         // Strict weak ordering: larger magnitude first; tie-break lower bin index (deterministic).
         std::partial_sort(
             idx.begin(),
-            idx.begin() + top_k,
+            idx.begin() + kk,
             idx.end(),
             [&](int a, int b) {
                 const float ma = rowp[a];
@@ -235,7 +236,7 @@ static void apply_topk_rows(
                 return a < b;
             });
         std::fill(rowp, rowp + n_bins, 0.0f);
-        for (int k = 0; k < top_k; ++k)
+        for (int k = 0; k < kk; ++k)
             rowp[idx[static_cast<size_t>(k)]] = 1.0f;
     }
 }
@@ -374,10 +375,11 @@ std::vector<float> WhaleNativeCqtContext::compute(
     const std::vector<float>& mono,
     int sample_rate,
     int hop_length,
-    int latent_frames) const
+    int latent_frames,
+    int top_k) const
 {
     constexpr int kBins = 128;
-    constexpr int kTopK = 4;
+    const int kTopK = std::max(1, std::min(top_k, kBins));
 
     if (!valid() || mono.empty() || latent_frames <= 0 || hop_length <= 0)
         return {};
@@ -473,12 +475,13 @@ std::vector<float> whale_compute_cqt_native(
     int sample_rate,
     int hop_length,
     int latent_frames,
-    const std::string& bases_npz_path)
+    const std::string& bases_npz_path,
+    int top_k)
 {
     WhaleNativeCqtContext ctx(bases_npz_path);
     if (!ctx.valid())
         return {};
-    return ctx.compute(mono, sample_rate, hop_length, latent_frames);
+    return ctx.compute(mono, sample_rate, hop_length, latent_frames, top_k);
 }
 
 } // namespace sao

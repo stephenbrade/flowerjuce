@@ -1,5 +1,6 @@
 #include "sao_inference/ZenonPipelineConfig.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <fstream>
 #include <cassert>
 #include <iostream>
@@ -75,6 +76,23 @@ ZenonPipelineConfig ZenonPipelineConfig::load(const std::string& manifest_path)
     config.rms_pass_through_max = j.value("rms_pass_through_max", 12.0f);
     config.cqt_pass_through_min = j.value("cqt_pass_through_min", 0.0f);
     config.cqt_pass_through_max = j.value("cqt_pass_through_max", 1.0f);
+    config.rms_use_global_db_floor = j.value("rms_use_global_db_floor", true);
+    config.cqt_top_k = j.value("cqt_top_k", 4);
+    config.cqt_top_k = std::max(1, std::min(config.cqt_top_k, 128));
+
+    if (j.contains("enc_dec")) {
+        const auto& ed = j["enc_dec"];
+        config.enc_dec_context_latents = ed.value("context_latents", 0);
+    }
+
+    if (j.contains("self_forcing")) {
+        const auto& sf = j["self_forcing"];
+        config.context_size       = sf.value("context_size",       230);
+        config.block_size         = sf.value("block_size",          10);
+        config.num_pingpong_steps = sf.value("num_pingpong_steps",  10);
+        config.cfg_scale          = sf.value("cfg_scale",          6.0f);
+        config.input_add_cfg_scale = sf.value("input_add_cfg_scale", 1.0f);
+    }
 
     if (j.contains("onnx_files")) {
         auto& onnx = j["onnx_files"];
@@ -85,6 +103,12 @@ ZenonPipelineConfig ZenonPipelineConfig::load(const std::string& manifest_path)
         config.dit_onnx_path = resolve(onnx.value("dit", "onnx/zenon_dit.onnx"));
         config.vae_encoder_onnx_path = resolve(onnx.value("vae_encoder", "onnx/zenon_vae_encoder.onnx"));
         config.vae_decoder_onnx_path = resolve(onnx.value("vae_decoder", "onnx/zenon_vae_decoder.onnx"));
+        if (onnx.contains("dit_prefill") && onnx["dit_prefill"].is_string()) {
+            config.dit_prefill_onnx_path = resolve(onnx["dit_prefill"].get<std::string>());
+        }
+        if (onnx.contains("dit_decode") && onnx["dit_decode"].is_string()) {
+            config.dit_decode_onnx_path = resolve(onnx["dit_decode"].get<std::string>());
+        }
         if (onnx.contains("whale_rms_control") && onnx["whale_rms_control"].is_string()) {
             config.whale_rms_control_onnx_path = resolve(onnx["whale_rms_control"].get<std::string>());
         }

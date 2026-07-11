@@ -24,6 +24,7 @@ float clamp_bpm(float v)
 void GenerationScheduler::configure(const ModelConstants& constants)
 {
     m_constants = constants;
+    block_ar_fifo_mode.store(false);
     sync_hop_seconds_to_keep_ratio();
     streamgen_log("scheduler configure: model_sr=" + juce::String(constants.sample_rate)
         + " sample_size=" + juce::String(constants.sample_size)
@@ -145,6 +146,32 @@ void GenerationScheduler::advance(int num_samples)
             bpm_val));
     }
 
+    // ~1Hz queue monitor (fires every ~44100 samples regardless of block size)
+    if (gen_on)
+    {
+        static int64_t s_last_monitor_pos = 0;
+        const int64_t monitor_interval = static_cast<int64_t>(rate); // ~1 second
+        if (new_pos - s_last_monitor_pos >= monitor_interval)
+        {
+            s_last_monitor_pos = new_pos;
+            int q_depth = 0;
+            {
+                std::lock_guard<std::mutex> lock(m_queue_mutex);
+                q_depth = static_cast<int>(m_queue.size());
+            }
+            const int64_t since_trig = new_pos - m_last_trigger_sample;
+            const bool late = status.landing_late.load(std::memory_order_relaxed);
+            streamgen_log(juce::String::formatted(
+                "QUEUE_MONITOR pos=%lld q_depth=%d last_trig=%lld since_trig=%lld hop_smpl=%lld late=%d",
+                static_cast<long long>(new_pos),
+                q_depth,
+                static_cast<long long>(m_last_trigger_sample),
+                static_cast<long long>(since_trig),
+                static_cast<long long>(hop_samples),
+                late ? 1 : 0));
+        }
+    }
+
     if (!gen_on)
     {
         m_gen_was_enabled = false;
@@ -259,11 +286,17 @@ void GenerationScheduler::enqueue_job(int64_t keep_end_sample)
     job.keep_end_sample = keep_end_sample;
     job.window_start_sample = keep_end_sample - keep_samples;
     job.window_end_sample = job.window_start_sample + m_constants.sample_size;
-    job.output_delay_samples = output_delay_smpl;
+    const int64_t block_audio_offset = static_cast<int64_t>(m_constants.saos_block_size)
+        * static_cast<int64_t>(m_constants.downsampling_ratio);
+    job.output_delay_samples = block_audio_offset + output_delay_smpl;
     job.keep_ratio = kr;
     job.steps = steps.load(std::memory_order_relaxed);
     job.cfg_scale = cfg_scale.load(std::memory_order_relaxed);
+    job.input_add_cfg_scale = input_add_cfg_scale.load(std::memory_order_relaxed);
     job.seconds_total = static_cast<float>(m_constants.window_seconds());
+    job.median_filter_size = median_filter_size.load(std::memory_order_relaxed);
+    job.cqt_top_k = cqt_top_k.load(std::memory_order_relaxed);
+    job.midi_cqt_augment = midi_cqt_augment.load(std::memory_order_relaxed);
 
     {
         std::lock_guard<std::mutex> lock(m_queue_mutex);
@@ -288,10 +321,35 @@ void GenerationScheduler::enqueue_job(int64_t keep_end_sample)
 
 bool GenerationScheduler::pop_job(GenerationJob& job)
 {
+    using Clock = std::chrono::steady_clock;
+    auto t0 = Clock::now();
     std::lock_guard<std::mutex> lock(m_queue_mutex);
+    auto t1 = Clock::now();
 
     if (m_queue.empty())
         return false;
+
+    if (block_ar_fifo_mode.load(std::memory_order_relaxed))
+    {
+        const int q_sz = static_cast<int>(m_queue.size());
+        job = m_queue.front();
+        auto t2 = Clock::now();
+        m_queue.erase(m_queue.begin());
+        auto t3 = Clock::now();
+        status.queue_depth.store(q_sz - 1, std::memory_order_relaxed);
+
+        auto ms = [](Clock::time_point a, Clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        streamgen_log(juce::String::formatted(
+            "scheduler pop_job FIFO job_id=%lld keep_end=%lld q_was=%d "
+            "lock_wait=%.2fms erase=%.2fms",
+            static_cast<long long>(job.job_id),
+            static_cast<long long>(job.keep_end_sample),
+            q_sz, ms(t0, t1), ms(t2, t3)));
+
+        return true;
+    }
 
     // Skip stale jobs — only process the most recent one
     job = m_queue.back();

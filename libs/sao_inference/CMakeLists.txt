@@ -188,12 +188,20 @@ set(SAO_INFERENCE_SOURCES
     src/Pipeline.cpp
     src/ZenonPipeline.cpp
     src/WhalePipeline.cpp
+    src/EncDecPipeline.cpp
     src/WhaleLiveControls.cpp
     src/internal/WhaleStftKiss.cpp
     src/WhaleRmsCqt.cpp
     src/WhaleLibrosaCqtNative.cpp
     src/ZenonPipelineConfig.cpp
     src/Tokenizer.cpp
+    src/DitSelfForcingModel.cpp
+    src/SaosCfgBatch.cpp
+    src/PingpongSampler.cpp
+    src/SaosSelfForcingPipeline.cpp
+    src/MedianFilter.cpp
+    src/MidiCqtAugment.cpp
+    src/SoxrResample.cpp
 )
 
 if(SAO_ENABLE_MLX)

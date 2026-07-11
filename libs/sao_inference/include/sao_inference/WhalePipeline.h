@@ -90,11 +90,11 @@ public:
     const ZenonTimingReport& timing() const { return m_timing; }
     void set_verbose(bool verbose) { m_verbose = verbose; }
 
-    /// When true, `generate_single_block` decodes the full 255-frame sampled
-    /// window through the VAE (giving dilated convolutions proper context) and
-    /// slices out the novel-tail audio.  ~5× slower VAE pass but avoids boundary
-    /// artifacts from the 47-frame-only decode.  Toggled at runtime via
-    /// `SAO_WHALE_FULL_VAE_DECODE=1` or `set_full_vae_decode(true)`.
+    /// When true, `generate_single_block` decodes the full W-frame sampled window
+    /// through the VAE and slices out the novel-tail audio (slowest, most context).
+    /// When false (default), decodes the last 100 latent frames of the sampled window
+    /// and slices the novel block audio (see `WhalePipeline.cpp`).
+    /// Toggled at runtime via `SAO_WHALE_FULL_VAE_DECODE=1` or `set_full_vae_decode(true)`.
     void set_full_vae_decode(bool on) { m_full_vae_decode = on; }
     bool full_vae_decode() const { return m_full_vae_decode; }
 
